@@ -8,6 +8,18 @@ from ctypes import wintypes
 from typing import Iterable
 
 
+class ToolkitError(RuntimeError):
+    """Base exception for CPU toolkit failures."""
+
+
+class PermissionDeniedError(ToolkitError):
+    """Raised when an operation is not permitted."""
+
+
+class SystemCallError(ToolkitError):
+    """Raised when an operating-system call fails."""
+
+
 WINDOWS_PRIORITY_NAMES = {
     "idle": 0x00000040,
     "below_normal": 0x00004000,
@@ -38,6 +50,43 @@ def parse_cpu_list(value: str) -> list[int]:
     return sorted(cpus)
 
 
+def validate_affinity(cpus: Iterable[int], pid: int | None = None) -> list[int]:
+    """Validate CPU IDs against the process and system CPU availability."""
+    selected = sorted(set(cpus))
+    if not selected or min(selected) < 0:
+        raise ValueError("CPU IDs must be non-negative")
+    logical_count = os.cpu_count() or 0
+    if logical_count and max(selected) >= logical_count:
+        raise ValueError(
+            f"CPU {max(selected)} is outside the logical CPU range 0-{logical_count - 1}"
+        )
+    target = pid or os.getpid()
+    if sys.platform != "win32" and hasattr(os, "sched_getaffinity"):
+        available = os.sched_getaffinity(target)
+        unavailable = sorted(set(selected) - available)
+        if unavailable:
+            raise ValueError(
+                f"CPU(s) {', '.join(map(str, unavailable))} are not available to PID {target}"
+            )
+    return selected
+
+
+def open_windows_process(access: int, pid: int):
+    """Open a Windows process and convert Win32 errors to toolkit exceptions."""
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    process = kernel32.OpenProcess(access, False, pid)
+    if not process:
+        error = ctypes.get_last_error()
+        if error in (5, 1314):
+            raise PermissionDeniedError(
+                "Permission denied. Please run this command from an elevated terminal."
+            )
+        raise SystemCallError(f"OpenProcess failed (Win32 error {error})")
+    return kernel32, process
+
+
 def set_priority(priority: str, pid: int | None = None) -> str:
     """Set process priority. Windows and POSIX both supported."""
     name = priority.lower()
@@ -47,13 +96,15 @@ def set_priority(priority: str, pid: int | None = None) -> str:
 
         if name not in WINDOWS_PRIORITY_NAMES:
             raise ValueError(f"unknown priority: {priority}")
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        process = kernel32.OpenProcess(0x0200, False, target)  # PROCESS_SET_INFORMATION
-        if not process:
-            raise OSError(ctypes.get_last_error(), "OpenProcess failed")
+        kernel32, process = open_windows_process(0x0200, target)
         try:
             if not kernel32.SetPriorityClass(process, WINDOWS_PRIORITY_NAMES[name]):
-                raise OSError(ctypes.get_last_error(), "SetPriorityClass failed")
+                error = ctypes.get_last_error()
+                if error in (5, 1314):
+                    raise PermissionDeniedError(
+                        "Permission denied. Please run this command from an elevated terminal."
+                    )
+                raise SystemCallError(f"SetPriorityClass failed (Win32 error {error})")
         finally:
             kernel32.CloseHandle(process)
         return name
@@ -82,10 +133,7 @@ def get_priority(pid: int | None = None) -> str:
     if sys.platform == "win32":
         import ctypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        process = kernel32.OpenProcess(0x0400, False, target)
-        if not process:
-            raise OSError(ctypes.get_last_error(), "OpenProcess failed")
+        kernel32, process = open_windows_process(0x0400, target)
         try:
             value = kernel32.GetPriorityClass(process)
             if not value:
@@ -106,18 +154,13 @@ def get_priority(pid: int | None = None) -> str:
 
 def set_affinity(cpus: Iterable[int], pid: int | None = None) -> list[int]:
     """Set process affinity and return the selected CPU list."""
-    selected = sorted(set(cpus))
-    if not selected or min(selected) < 0:
-        raise ValueError("CPU IDs must be non-negative")
+    selected = validate_affinity(cpus, pid)
     target = pid or os.getpid()
 
     if sys.platform == "win32":
         import ctypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        process = kernel32.OpenProcess(0x0200, False, target)
-        if not process:
-            raise OSError(ctypes.get_last_error(), "OpenProcess failed")
+        kernel32, process = open_windows_process(0x0200, target)
         mask = sum(1 << cpu for cpu in selected)
         try:
             if not kernel32.SetProcessAffinityMask(process, mask):
@@ -138,10 +181,7 @@ def get_affinity(pid: int | None = None) -> list[int]:
     if sys.platform == "win32":
         import ctypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        process = kernel32.OpenProcess(0x0400, False, target)
-        if not process:
-            raise OSError(ctypes.get_last_error(), "OpenProcess failed")
+        kernel32, process = open_windows_process(0x0400, target)
         try:
             process_mask = wintypes.DWORD()
             system_mask = wintypes.DWORD()
@@ -157,6 +197,17 @@ def get_affinity(pid: int | None = None) -> list[int]:
     if not hasattr(os, "sched_getaffinity"):
         return []
     return sorted(os.sched_getaffinity(target))
+
+
+def is_system_critical_pid(pid: int) -> bool:
+    """Return whether a PID is commonly reserved for an operating-system core process."""
+    if pid <= 0:
+        return True
+    if sys.platform == "win32":
+        return pid == 4
+    if sys.platform.startswith("linux"):
+        return pid == 1
+    return False
 
 
 def memory_usage(pid: int | None = None) -> dict[str, int]:

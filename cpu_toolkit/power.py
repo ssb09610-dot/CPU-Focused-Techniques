@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import glob
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -46,8 +47,13 @@ def set_power_plan(identifier: str) -> str:
     """Activate a Windows power-plan GUID or name."""
     if sys.platform != "win32":
         raise NotImplementedError("Power-plan switching is supported on Windows")
+    guid_match = re.search(
+        r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
+        identifier,
+    )
+    resolved = guid_match.group(0) if guid_match else resolve_power_plan(identifier)
     result = subprocess.run(
-        ["powercfg", "/SETACTIVE", identifier],
+        ["powercfg", "/SETACTIVE", resolved],
         capture_output=True,
         text=True,
         check=False,
@@ -55,3 +61,31 @@ def set_power_plan(identifier: str) -> str:
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or "powercfg /SETACTIVE failed")
     return power_status()["active_plan"]
+
+
+def resolve_power_plan(identifier: str) -> str:
+    """Resolve a GUID or localized plan name to a power-plan GUID."""
+    value = identifier.strip()
+    if re.fullmatch(r"[0-9a-fA-F-]{36}", value):
+        return value
+
+    plans = list_power_plans()
+    aliases = {
+        "高效能": ("high", "performance"),
+        "平衡": ("balanced",),
+        "節能": ("power", "saver"),
+    }
+    needle_aliases = aliases.get(value, (value.lower(),))
+
+    for line in plans:
+        match = re.search(r"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})", line)
+        if not match:
+            continue
+        guid = match.group(1)
+        name = line.split(guid, 1)[-1].strip(" ()")
+        normalized = name.lower()
+        if any(alias in normalized for alias in needle_aliases):
+            return guid
+    raise ValueError(
+        f"Could not resolve power plan {identifier!r}. Use a GUID or run 'cpu-tools power --list'."
+    )

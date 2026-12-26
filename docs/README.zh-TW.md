@@ -47,3 +47,63 @@ Python 的執行緒適合等待型工作，CPU 密集工作可受 GIL 限制。�
 - 優先移除重複運算、改成適當資料結構、沿連續記憶體存取、減少配置與複製。
 
 微基準測試會受 CPU 選速、頻率、溫度與背景負載影響。大量重複與中位數可減少雜訊，但不會取代實際工作負載量測。
+
+## 6. 常見命令與範例輸出
+
+查看目前狀態：
+
+```text
+$ cpu-tools status
+{
+  "pid": 7034,
+  "priority": "0",
+  "affinity": [0, 1],
+  "memory": {
+    "vms": "26.5 MB",
+    "rss": "18.8 MB"
+  },
+  "logical_cpu_count": 2
+}
+```
+
+設定親和性：
+
+```text
+$ cpu-tools affinity 0,2-3
+Windows 上可能輸出：[0, 2, 3]
+超出範圍時會直接回報：
+Error: CPU 8 is outside the logical CPU range 0-7
+```
+
+套用遊戲模式並還原：
+
+```text
+$ cpu-tools game --pid 1234
+{
+  "applied_priority": "high",
+  "applied_power_plan": "GUID\\... (高效能)"
+}
+
+$ cpu-tools restore
+{
+  "restored_priority": "normal",
+  "restored_affinity": [0, 1, 2, 3],
+  "restored_power_plan": "GUID\\... (原始計畫)"
+}
+```
+
+記憶體修剪報告包含釋放量與百分比：
+
+```text
+{
+  "trim_requested": true,
+  "memory": {
+    "rss": {
+      "before": "120.0 MB",
+      "after": "105.0 MB",
+      "released": "15.0 MB",
+      "released_percent": 12.5
+    }
+  }
+}
+```

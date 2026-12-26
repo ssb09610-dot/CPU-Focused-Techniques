@@ -66,6 +66,26 @@ cpu-tools profile --iterations 100000
 cpu-tools profile --memory
 ```
 
+## 安全與還原
+
+```bash
+# realtime 不預設允許；需明確確認風險
+cpu-tools priority realtime --allow-realtime
+
+# 儲存目前優先權、親和性與 Windows 電源計畫，套用遊戲預設
+cpu-tools game --pid <PID>
+
+# 還原 game 命令前的設定
+cpu-tools restore
+
+# 修剪時預設會保護 PID 0、1 或 4 等核心系統程序
+cpu-tools trim --pid <PID> --apply
+
+# Windows 可用中文或英文計畫名稱
+cpu-tools power 高效能
+cpu-tools power "Balanced"
+```
+
 Windows 程序控制可能需要以系統管理員身分執行。對其他 PID 使用親和性或優先權控制時，程序必須擁有足夠權限。
 
 ## 獨立範例
