@@ -66,6 +66,33 @@ $ cpu-tools status
 }
 ```
 
+## 7. 完整遊戲前後流程
+
+```text
+$ cpu-tools game --pid 1234 --name lol --priority high --affinity 2-7 --dry-run
+{
+  "dry_run": true,
+  "pid": 1234,
+  "name": "lol",
+  "change": {
+    "priority": "high",
+    "affinity": [2, 3, 4, 5, 6, 7],
+    "power": "high performance"
+  }
+}
+
+$ cpu-tools game --pid 1234 --name lol --priority high --affinity 2-7
+$ cpu-tools restore --name lol
+```
+
+若設定失敗，`restore`會保留已命名的狀態，方便修正權限或程序狀態後重試。
+
+## 常見問題
+
+- **親和性設定後沒有變化**：程序可能已結束、沒有足夠權限，或核心被系統活動 CPU 集合排除。先執行 `cpu-tools status --pid <PID>`。
+- **找不到電源計畫名稱**：執行 `cpu-tools power --list`，也可以直接使用輸出中的 GUID。
+- **提示權限不足**：修改其他程序時請確認以系統管理員身分執行；若僅修改自身程序，通常不需管理員權限，但仍可能受安全軟體限制。
+
 設定親和性：
 
 ```text

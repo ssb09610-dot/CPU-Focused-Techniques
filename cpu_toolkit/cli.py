@@ -72,10 +72,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Explicitly allow the dangerous realtime priority",
     )
+    priority.add_argument("--dry-run", action="store_true")
 
     affinity = subparsers.add_parser("affinity", help="Set process CPU affinity")
     affinity.add_argument("cpus", nargs="?", help="CPU list, for example 0,2-3")
     affinity.add_argument("--pid", type=int, default=os.getpid())
+    affinity.add_argument("--dry-run", action="store_true")
 
     trim = subparsers.add_parser("trim", help="Inspect or trim process memory")
     trim.add_argument("--pid", type=int, default=os.getpid())
@@ -85,10 +87,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow trimming commonly critical system PIDs",
     )
+    trim.add_argument("--dry-run", action="store_true")
 
     power = subparsers.add_parser("power", help="Inspect or switch power plans")
     power.add_argument("identifier", nargs="?", help="Windows power-plan GUID or name")
     power.add_argument("--list", action="store_true")
+    power.add_argument("--dry-run", action="store_true")
 
     parallel = subparsers.add_parser("parallel", help="Compare thread and process parallelism")
     parallel.add_argument("--workers", type=int)
@@ -107,10 +111,22 @@ def build_parser() -> argparse.ArgumentParser:
     profile_parser.add_argument("--memory", action="store_true")
     profile_parser.add_argument("--limit", type=int, default=20)
 
-    subparsers.add_parser("restore", help="Restore the settings saved before game mode")
+    restore = subparsers.add_parser("restore", help="Restore settings saved before game mode")
+    restore.add_argument("--name", default="default")
+    restore.add_argument("--dry-run", action="store_true")
 
     game = subparsers.add_parser("game", help="Apply a reversible game-performance preset")
     game.add_argument("--pid", type=int, required=True)
+    game.add_argument("--name", default="default")
+    game.add_argument(
+        "--priority",
+        choices=["above_normal", "high"],
+        default="high",
+        help="Priority to apply (default: high)",
+    )
+    game.add_argument("--no-power", action="store_true")
+    game.add_argument("--affinity", help="Optional CPU list, for example 2-7")
+    game.add_argument("--dry-run", action="store_true")
     game.add_argument(
         "--allow-realtime",
         action="store_true",
@@ -142,6 +158,13 @@ def main(argv: list[str] | None = None) -> int:
                         "Realtime priority is dangerous and may make the system unresponsive. "
                         "Re-run with --allow-realtime only if you understand the risk."
                     )
+                if args.dry_run:
+                    print(json.dumps({
+                        "dry_run": True,
+                        "pid": args.pid,
+                        "change": f"priority={args.value}",
+                    }, ensure_ascii=False, indent=2))
+                    return 0
                 print(set_priority(args.value, args.pid))
             else:
                 print(get_priority(args.pid))
@@ -149,6 +172,13 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "affinity":
             if args.cpus:
                 cpus = validate_affinity(parse_cpu_list(args.cpus), args.pid)
+                if args.dry_run:
+                    print(json.dumps({
+                        "dry_run": True,
+                        "pid": args.pid,
+                        "change": f"affinity={cpus}",
+                    }, ensure_ascii=False, indent=2))
+                    return 0
                 print(json.dumps(set_affinity(cpus, args.pid)))
             else:
                 print(json.dumps(get_affinity(args.pid)))
@@ -161,6 +191,14 @@ def main(argv: list[str] | None = None) -> int:
                 )
             before = memory_usage(args.pid)
             if args.apply:
+                if args.dry_run:
+                    print(json.dumps({
+                        "dry_run": True,
+                        "pid": args.pid,
+                        "change": "trim working set",
+                        "before": {key: format_bytes(value) for key, value in before.items()},
+                    }, ensure_ascii=False, indent=2))
+                    return 0
                 changed = trim_memory(args.pid)
                 after = memory_usage(args.pid)
                 print(json.dumps({
@@ -177,47 +215,143 @@ def main(argv: list[str] | None = None) -> int:
             if args.list:
                 print("\n".join(list_power_plans()))
             elif args.identifier:
+                if args.dry_run:
+                    print(json.dumps({
+                        "dry_run": True,
+                        "change": f"power_plan={args.identifier}",
+                    }, ensure_ascii=False, indent=2))
+                    return 0
                 print(set_power_plan(args.identifier))
             else:
                 print(json.dumps(power_status(), ensure_ascii=False, indent=2))
 
         elif args.command == "game":
-            state = save_state(args.pid)
-            priority_result = set_priority("high", args.pid)
+            if args.affinity:
+                cpus = parse_cpu_list(args.affinity)
+                if cpus and max(cpus) >= (os.cpu_count() or 0):
+                    raise ValueError(
+                        f"CPU {max(cpus)} is outside the logical CPU range "
+                        f"0-{(os.cpu_count() or 1) - 1}"
+                    )
+                if not args.dry_run:
+                    cpus = validate_affinity(cpus, args.pid)
+            else:
+                cpus = None
+            if args.dry_run:
+                print(json.dumps({
+                    "dry_run": True,
+                    "pid": args.pid,
+                    "name": args.name,
+                    "change": {
+                        "priority": args.priority,
+                        "affinity": cpus,
+                        "power": None if args.no_power else "high performance",
+                    },
+                }, ensure_ascii=False, indent=2))
+                return 0
+
+            state = save_state(args.pid, args.name)
+            changed = []
             power_result = None
-            if sys.platform == "win32":
-                power_result = set_power_plan("高效能")
+            affinity_result = None
+            try:
+                priority_result = set_priority(args.priority, args.pid)
+                changed.append(("priority", state["priority"]))
+                if cpus is not None:
+                    affinity_result = set_affinity(cpus, args.pid)
+                    changed.append(("affinity", state["affinity"]))
+                if sys.platform == "win32" and not args.no_power:
+                    power_result = set_power_plan("高效能")
+                    changed.append(("power", state["power"]))
+            except (ToolkitError, OSError, RuntimeError, NotImplementedError, PermissionError, ValueError) as error:
+                rollback_errors = []
+                for kind, original in reversed(changed):
+                    try:
+                        if kind == "priority":
+                            set_priority(str(original), args.pid)
+                        elif kind == "affinity":
+                            set_affinity(original, args.pid)
+                        elif kind == "power" and sys.platform == "win32":
+                            set_power_plan(original["active_plan"])
+                    except Exception as rollback_error:
+                        rollback_errors.append(f"{kind}: {rollback_error}")
+                raise ToolkitError(
+                    f"Game mode failed: {error}. "
+                    f"Rolled back completed changes; state {args.name!r} was retained."
+                    + (f" Rollback errors: {'; '.join(rollback_errors)}" if rollback_errors else "")
+                )
             print(json.dumps({
                 "saved_state": state,
                 "applied_priority": priority_result,
+                "applied_affinity": affinity_result,
                 "applied_power_plan": power_result,
             }, ensure_ascii=False, indent=2))
 
         elif args.command == "restore":
-            state = load_state()
+            state = load_state(args.name)
             pid = state["pid"]
+            if args.dry_run:
+                print(json.dumps({
+                    "dry_run": True,
+                    "name": args.name,
+                    "restore": {
+                        "pid": pid,
+                        "priority": state["priority"],
+                        "affinity": state["affinity"],
+                        "power": state["power"],
+                    },
+                }, ensure_ascii=False, indent=2))
+                return 0
             priority = state["priority"]
-            if priority in ("idle", "below_normal", "normal", "above_normal", "high", "realtime"):
-                priority_result = set_priority(priority, pid)
-            elif priority.lstrip("-").isdigit():
-                nice = int(priority)
-                if nice <= -20:
-                    priority_result = set_priority("realtime", pid)
-                elif nice <= -10:
-                    priority_result = set_priority("high", pid)
-                elif nice < 0:
-                    priority_result = set_priority("above_normal", pid)
-                elif nice >= 10:
-                    priority_result = set_priority("idle", pid)
+            current_priority = get_priority(pid)
+            current_affinity = get_affinity(pid)
+            current_power = power_status()
+            priority_result = affinity_result = power_result = None
+            steps = []
+            try:
+                if priority in ("idle", "below_normal", "normal", "above_normal", "high", "realtime"):
+                    priority_result = set_priority(priority, pid)
+                elif priority.lstrip("-").isdigit():
+                    nice = int(priority)
+                    if nice <= -20:
+                        priority_result = set_priority("realtime", pid)
+                    elif nice <= -10:
+                        priority_result = set_priority("high", pid)
+                    elif nice < 0:
+                        priority_result = set_priority("above_normal", pid)
+                    elif nice >= 10:
+                        priority_result = set_priority("idle", pid)
+                    else:
+                        priority_result = set_priority("normal", pid)
                 else:
-                    priority_result = set_priority("normal", pid)
-            else:
-                priority_result = state["priority"]
-            affinity_result = set_affinity(state["affinity"], pid)
-            power_result = None
-            if sys.platform == "win32" and state["power"].get("active_plan"):
-                power_result = set_power_plan(state["power"]["active_plan"])
-            clear_state()
+                    priority_result = priority
+                steps.append(("priority", priority_result))
+
+                affinity_result = set_affinity(state["affinity"], pid)
+                steps.append(("affinity", affinity_result))
+
+                if sys.platform == "win32" and state["power"].get("active_plan"):
+                    power_result = set_power_plan(state["power"]["active_plan"])
+                    steps.append(("power", power_result))
+            except (ToolkitError, OSError, RuntimeError, NotImplementedError, PermissionError, ValueError) as error:
+                rollback_errors = []
+                for kind, value in reversed(steps):
+                    try:
+                        if kind == "priority":
+                            set_priority(str(current_priority), pid)
+                        elif kind == "affinity":
+                            set_affinity(current_affinity, pid)
+                        elif kind == "power":
+                            if sys.platform == "win32":
+                                set_power_plan(current_power["active_plan"])
+                    except Exception as rollback_error:
+                        rollback_errors.append(f"{kind}: {rollback_error}")
+                raise ToolkitError(
+                    f"Restore failed: {error}. Completed steps remain recorded; "
+                    f"state {args.name!r} was retained."
+                    + (f" Rollback errors: {'; '.join(rollback_errors)}" if rollback_errors else "")
+                )
+            clear_state(args.name)
             print(json.dumps({
                 "restored_priority": priority_result,
                 "restored_affinity": affinity_result,
@@ -259,8 +393,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except (ToolkitError, OSError, RuntimeError, NotImplementedError, PermissionError, ValueError, FileNotFoundError) as error:
         message = str(error)
-        if isinstance(error, PermissionError) or "access is denied" in message.lower() or "permission" in message.lower():
-            message += " — If this operation requires elevation, run the terminal as administrator."
+        if isinstance(error, PermissionError) or "access is denied" in message.lower():
+            message += " — Target process permissions denied. If elevation is required, run the terminal as administrator."
+        elif "permission" in message.lower():
+            message += " — Run the terminal as administrator for system-level settings."
         print(f"Error: {message}", file=sys.stderr)
         return 1
 

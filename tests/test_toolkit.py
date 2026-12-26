@@ -6,6 +6,8 @@ from unittest.mock import patch
 
 from cpu_toolkit.parallel import cpu_work
 from cpu_toolkit.profile import benchmark
+from cpu_toolkit import power
+from cpu_toolkit import cli
 from cpu_toolkit.system import parse_cpu_list, validate_affinity
 from cpu_toolkit import state
 
@@ -53,6 +55,51 @@ class StateTests(unittest.TestCase):
                 self.assertEqual(saved, loaded)
                 state.clear_state()
                 self.assertFalse(state.state_path().exists())
+
+    def test_named_state_has_timestamp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(state, "state_path", return_value=Path(directory) / "lol.json"):
+                with patch.object(state, "get_priority", return_value="normal"), \
+                     patch.object(state, "get_affinity", return_value=[0]), \
+                     patch.object(state, "power_status", return_value={"active_plan": "test"}):
+                    saved = state.save_state(os.getpid(), "lol")
+            self.assertEqual(saved["name"], "lol")
+            self.assertIn("created_at", saved)
+
+    def test_restore_flow(self):
+        saved = {
+            "pid": os.getpid(),
+            "priority": "normal",
+            "affinity": [0],
+            "power": {"active_plan": "test"},
+        }
+        with patch.object(cli, "load_state", return_value=saved), \
+             patch.object(cli, "get_priority", return_value="high"), \
+             patch.object(cli, "get_affinity", return_value=[1]), \
+             patch.object(cli, "power_status", return_value={"active_plan": "current"}), \
+             patch.object(cli, "set_priority", return_value="normal"), \
+             patch.object(cli, "set_affinity", return_value=[0]), \
+             patch.object(cli, "clear_state") as clear:
+            result = cli.main(["restore", "--name", "lol"])
+        self.assertEqual(result, 0)
+        clear.assert_called_once_with("lol")
+
+
+class PowerPlanTests(unittest.TestCase):
+    def test_resolve_common_aliases(self):
+        plans = [
+            "Power Scheme GUID: 11111111-2222-3333-4444-555555555555  (High performance)",
+            "Power Scheme GUID: 66666666-7777-8888-9999-aaaaaaaaaaaa  (Balanced)",
+        ]
+        with patch.object(power, "list_power_plans", return_value=plans):
+            self.assertEqual(
+                power.resolve_power_plan("高效能"),
+                "11111111-2222-3333-4444-555555555555",
+            )
+            self.assertEqual(
+                power.resolve_power_plan("Balanced"),
+                "66666666-7777-8888-9999-aaaaaaaaaaaa",
+            )
 
 
 if __name__ == "__main__":

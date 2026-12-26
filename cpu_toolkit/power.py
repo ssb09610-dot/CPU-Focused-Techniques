@@ -6,7 +6,12 @@ import glob
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+
+_PLAN_CACHE: tuple[float, list[str]] | None = None
+_PLAN_CACHE_TTL_SECONDS = 30
 
 
 def power_status() -> dict[str, str]:
@@ -35,12 +40,18 @@ def list_power_plans() -> list[str]:
     """List power plans on Windows."""
     if sys.platform != "win32":
         raise NotImplementedError("Power plans are exposed by powercfg on Windows")
+    global _PLAN_CACHE
+    now = time.monotonic()
+    if _PLAN_CACHE and now - _PLAN_CACHE[0] < _PLAN_CACHE_TTL_SECONDS:
+        return list(_PLAN_CACHE[1])
     result = subprocess.run(
         ["powercfg", "/LIST"], capture_output=True, text=True, check=False
     )
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or "powercfg /LIST failed")
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    plans = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    _PLAN_CACHE = (now, plans)
+    return plans
 
 
 def set_power_plan(identifier: str) -> str:
@@ -71,9 +82,14 @@ def resolve_power_plan(identifier: str) -> str:
 
     plans = list_power_plans()
     aliases = {
-        "高效能": ("high", "performance"),
-        "平衡": ("balanced",),
-        "節能": ("power", "saver"),
+        "高效能": ("high", "performance", "效能"),
+        "平衡": ("balanced", "balance"),
+        "節能": ("power", "saver", "節能", "省電"),
+        "ultimate performance": ("ultimate", "ultimate performance"),
+        "ultimate": ("ultimate", "ultimate performance"),
+        "high performance": ("high", "performance"),
+        "balanced": ("balanced", "balance"),
+        "power saver": ("power", "saver", "省電"),
     }
     needle_aliases = aliases.get(value, (value.lower(),))
 

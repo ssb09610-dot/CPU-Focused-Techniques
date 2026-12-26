@@ -78,6 +78,13 @@ cpu-tools game --pid <PID>
 # 還原 game 命令前的設定
 cpu-tools restore
 
+# 命名狀態與預覽模式
+cpu-tools game --pid <PID> --name lol --priority above_normal --affinity 2-7 --dry-run
+cpu-tools restore --name lol --dry-run
+
+# 不切換 Windows 電源計畫
+cpu-tools game --pid <PID> --no-power
+
 # 修剪時預設會保護 PID 0、1 或 4 等核心系統程序
 cpu-tools trim --pid <PID> --apply
 
