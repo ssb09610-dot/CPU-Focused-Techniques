@@ -7,6 +7,7 @@ import os
 import stat
 from datetime import datetime, timezone
 import re
+import subprocess
 from pathlib import Path
 
 from .power import power_status
@@ -24,7 +25,30 @@ def state_path(name: str = "default") -> Path:
     if os.name != "nt":
         directory.chmod(directory.stat().st_mode | stat.S_IRWXU)
         directory.chmod(0o700)
+    else:
+        _protect_windows_directory(directory)
     return directory / f"{safe_name}.json"
+
+
+def _protect_windows_directory(directory: Path) -> None:
+    """Best-effort removal of inherited ACLs and restriction to the current user."""
+    username = os.environ.get("USERNAME")
+    if not username:
+        return
+    try:
+        subprocess.run(
+            [
+                "icacls",
+                str(directory),
+                "/inheritance:r",
+                "/grant:r",
+                f"{username}:(OI)(CI)(F)",
+            ],
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        pass
 
 
 def save_state(pid: int, name: str = "default") -> dict:
@@ -42,6 +66,21 @@ def save_state(pid: int, name: str = "default") -> dict:
     temporary.replace(path)
     if os.name != "nt":
         path.chmod(0o600)
+    elif os.environ.get("USERNAME"):
+        try:
+            subprocess.run(
+                [
+                    "icacls",
+                    str(path),
+                    "/inheritance:r",
+                    "/grant:r",
+                    f"{os.environ['USERNAME']}:(R,W)",
+                ],
+                capture_output=True,
+                check=False,
+            )
+        except OSError:
+            pass
     return state
 
 

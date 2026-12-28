@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import glob
+import locale
 import re
 import subprocess
 import sys
@@ -15,18 +16,46 @@ _PLAN_CACHE_TTL_SECONDS = 30
 HIGH_PERFORMANCE_GUID = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
 
 
+def _decode_powercfg_output(data: bytes) -> str:
+    """Decode redirected powercfg text independently of Python's locale."""
+    if not data:
+        return ""
+    encodings = []
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encodings.append("utf-16")
+    elif b"\x00" in data[:40]:
+        encodings.append("utf-16-le")
+    encodings.extend(("utf-8-sig", "utf-8", locale.getpreferredencoding(False) or "cp1252"))
+    seen: set[str] = set()
+    for encoding in encodings:
+        normalized = encoding.lower()
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        try:
+            return data.decode(encoding)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def _run_powercfg(arguments: list[str]) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        ["powercfg", *arguments],
+        capture_output=True,
+        text=False,
+        check=False,
+    )
+
+
 def power_status() -> dict[str, str]:
     """Return the active power profile or CPU-frequency governors."""
     if sys.platform == "win32":
-        result = subprocess.run(
-            ["powercfg", "/GETACTIVESCHEME"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        result = _run_powercfg(["/GETACTIVESCHEME"])
         if result.returncode:
-            raise RuntimeError(result.stderr.strip() or "powercfg /GETACTIVESCHEME failed")
-        return {"active_plan": result.stdout.strip()}
+            stderr = _decode_powercfg_output(result.stderr).strip()
+            raise RuntimeError(stderr or "powercfg /GETACTIVESCHEME failed")
+        return {"active_plan": _decode_powercfg_output(result.stdout).strip()}
 
     governors: dict[str, str] = {}
     for governor_file in glob.glob("/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor"):
@@ -45,12 +74,12 @@ def list_power_plans() -> list[str]:
     now = time.monotonic()
     if _PLAN_CACHE and now - _PLAN_CACHE[0] < _PLAN_CACHE_TTL_SECONDS:
         return list(_PLAN_CACHE[1])
-    result = subprocess.run(
-        ["powercfg", "/LIST"], capture_output=True, text=True, check=False
-    )
+    result = _run_powercfg(["/LIST"])
     if result.returncode:
-        raise RuntimeError(result.stderr.strip() or "powercfg /LIST failed")
-    plans = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        stderr = _decode_powercfg_output(result.stderr).strip()
+        raise RuntimeError(stderr or "powercfg /LIST failed")
+    stdout = _decode_powercfg_output(result.stdout)
+    plans = [line.strip() for line in stdout.splitlines() if line.strip()]
     _PLAN_CACHE = (now, plans)
     return plans
 
@@ -64,14 +93,10 @@ def set_power_plan(identifier: str) -> str:
         identifier,
     )
     resolved = guid_match.group(0) if guid_match else resolve_power_plan(identifier)
-    result = subprocess.run(
-        ["powercfg", "/SETACTIVE", resolved],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = _run_powercfg(["/SETACTIVE", resolved])
     if result.returncode:
-        raise RuntimeError(result.stderr.strip() or "powercfg /SETACTIVE failed")
+        stderr = _decode_powercfg_output(result.stderr).strip()
+        raise RuntimeError(stderr or "powercfg /SETACTIVE failed")
     return power_status()["active_plan"]
 
 

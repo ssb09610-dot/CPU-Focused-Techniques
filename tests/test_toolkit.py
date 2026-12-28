@@ -145,6 +145,11 @@ class StateTests(unittest.TestCase):
 
 
 class PowerPlanTests(unittest.TestCase):
+    def test_decode_powercfg_utf16_output(self):
+        text = "Power Scheme GUID: 11111111-2222-3333-4444-555555555555  (高效能)"
+        encoded = text.encode("utf-16")
+        self.assertEqual(power._decode_powercfg_output(encoded), text)
+
     def test_resolve_common_aliases(self):
         plans = [
             "Power Scheme GUID: 11111111-2222-3333-4444-555555555555  (High performance)",
