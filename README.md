@@ -75,7 +75,7 @@ cpu-tools profile --memory
 cpu-tools priority realtime
 
 # 儲存目前設定並套用預設；若要改系統電源計畫則需明確確認
-cpu-tools game --pid <PID> --no-power
+cpu-tools game --pid <PID>
 cpu-tools game --pid <PID> --force-power-change --confirm-power-change I_UNDERSTAND_THE_RISK
 
 # 還原 game 命令前的設定
@@ -86,7 +86,7 @@ cpu-tools game --pid <PID> --name lol --priority above_normal --affinity 2-7 --d
 cpu-tools restore --name lol --dry-run
 
 # 跨 PID 操作與工作集修剪需要獨立確認
-cpu-tools game --pid <PID> --no-power --confirm-other-process
+cpu-tools game --pid <PID> --confirm-other-process
 cpu-tools trim --pid <PID> --apply --allow-trim-other --confirm-trim-other I_UNDERSTAND_THE_RISK
 
 # 系統關鍵 PID 一律拒絕修剪

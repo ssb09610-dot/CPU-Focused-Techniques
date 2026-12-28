@@ -8,7 +8,6 @@ import errno
 from ctypes import wintypes
 from typing import Iterable
 
-REALTIME_CONFIRMATION = "I_UNDERSTAND_THE_RISK"
 PROCESS_CONFIRMATION = "I_UNDERSTAND_THE_RISK"
 TRIM_CONFIRMATION = "I_UNDERSTAND_THE_RISK"
 
@@ -31,7 +30,6 @@ WINDOWS_PRIORITY_NAMES = {
     "normal": 0x00000020,
     "above_normal": 0x00008000,
     "high": 0x00000080,
-    "realtime": 0x00000100,
 }
 
 QUOTA_LIMITS_HARDWS_MIN_ENABLE = 0x00000001
@@ -160,11 +158,13 @@ def set_priority(
     """Set process priority. Windows and POSIX both supported."""
     name = priority.lower()
     target = pid or os.getpid()
-    if name == "realtime":
-        raise PermissionDeniedError(
-            "Realtime priority is permanently blocked because it can make "
-            "Windows unresponsive or require a forced reboot."
-        )
+    valid_names = (
+        WINDOWS_PRIORITY_NAMES
+        if sys.platform == "win32"
+        else {"idle", "below_normal", "normal", "above_normal", "high"}
+    )
+    if name not in valid_names:
+        raise ValueError(f"unknown priority: {priority}")
     if is_system_critical_pid(target):
         raise PermissionDeniedError(
             "Priority changes are prohibited for protected system processes."
@@ -197,7 +197,6 @@ def set_priority(
         "normal": 0,
         "above_normal": -5,
         "high": -10,
-        "realtime": -20,
     }
     if name not in nice_delta:
         raise ValueError(f"unknown priority: {priority}")

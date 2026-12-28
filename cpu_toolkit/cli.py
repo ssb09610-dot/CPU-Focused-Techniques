@@ -158,7 +158,6 @@ def build_parser() -> argparse.ArgumentParser:
         default="high",
         help="Priority to apply (default: high)",
     )
-    game.add_argument("--no-power", action="store_true")
     game.add_argument("--force-power-change", action="store_true")
     game.add_argument("--confirm-power-change", metavar="I_UNDERSTAND_THE_RISK")
     game.add_argument("--confirm-other-process", action="store_true")
@@ -321,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ToolkitError(
                     "Game mode for another process requires --confirm-other-process."
                 )
-            if args.pid != os.getpid() and is_system_critical_pid(args.pid):
+            if is_system_critical_pid(args.pid):
                 raise ToolkitError(
                     f"PID {args.pid} is protected. Game mode cannot modify critical "
                     "system processes."
@@ -333,10 +332,6 @@ def main(argv: list[str] | None = None) -> int:
                     args.force_power_change
                     or args.confirm_power_change is not None
                 )
-                if args.no_power and args.force_power_change:
-                    raise ToolkitError(
-                        "Game mode cannot combine --no-power with --force-power-change."
-                    )
                 if power_requested and (
                     not args.force_power_change
                     or args.confirm_power_change != POWER_CONFIRMATION
@@ -363,7 +358,6 @@ def main(argv: list[str] | None = None) -> int:
                 planned_power = (
                     HIGH_PERFORMANCE_GUID
                     if sys.platform == "win32"
-                    and not args.no_power
                     and args.force_power_change
                     and args.confirm_power_change == POWER_CONFIRMATION
                     else None
@@ -383,7 +377,6 @@ def main(argv: list[str] | None = None) -> int:
 
             power_will_change = (
                 sys.platform == "win32"
-                and not args.no_power
                 and args.force_power_change
                 and args.confirm_power_change == POWER_CONFIRMATION
             )
@@ -496,12 +489,12 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 if sys.platform != "win32" and pid != os.getpid():
                     priority_result = f"unchanged (cross-process priority unsupported): {priority}"
-                elif priority in ("idle", "below_normal", "normal", "above_normal", "high", "realtime"):
-                    if priority == "realtime":
-                        raise ToolkitError(
-                            "Restore refuses realtime priority. A saved realtime state must be "
-                            "restored manually with explicit realtime confirmation."
-                        )
+                elif str(priority).lower() == "realtime":
+                    raise ToolkitError(
+                        "Restore refuses realtime priority. Realtime priority is "
+                        "permanently blocked."
+                    )
+                elif priority in ("idle", "below_normal", "normal", "above_normal", "high"):
                     priority_result = set_priority(
                         priority,
                         pid,

@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 
 def state_path(name: str = "default", *, strict_acl: bool = True) -> Path:
+    if not strict_acl:
+        raise RuntimeError("Insecure state ACL opt-out is not supported.")
     safe_name = re.sub(r"[^A-Za-z0-9_.-]", "-", name).strip(".-") or "default"
     base = os.environ.get("XDG_STATE_HOME")
     if base:
