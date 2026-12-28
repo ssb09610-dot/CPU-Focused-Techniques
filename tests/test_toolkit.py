@@ -42,6 +42,22 @@ class AffinityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_affinity([logical_count], os.getpid())
 
+    def test_windows_validation_uses_system_affinity_mask(self):
+        from cpu_toolkit import system
+
+        class FakeKernel32:
+            def GetProcessAffinityMask(self, process, process_mask, system_mask):
+                process_mask._obj.value = (1 << 16) - 1
+                system_mask._obj.value = (1 << 16) - 1
+                return True
+            def CloseHandle(self, process):
+                return True
+
+        fake = FakeKernel32()
+        with patch.object(system.sys, "platform", "win32"), \
+             patch.object(system, "open_windows_process", return_value=(fake, 123)):
+            self.assertEqual(system.validate_affinity([0, 15], 456), [0, 15])
+
     def test_windows_affinity_uses_native_mask_type(self):
         from cpu_toolkit import system
 

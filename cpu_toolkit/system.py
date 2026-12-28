@@ -29,6 +29,17 @@ WINDOWS_PRIORITY_NAMES = {
     "realtime": 0x00000100,
 }
 
+QUOTA_LIMITS_HARDWS_MIN_ENABLE = 0x00000001
+QUOTA_LIMITS_HARDWS_MIN_DISABLE = 0x00000002
+QUOTA_LIMITS_HARDWS_MAX_ENABLE = 0x00000004
+QUOTA_LIMITS_HARDWS_MAX_DISABLE = 0x00000008
+
+WIN32_ERROR_HINTS = {
+    5: "Access denied.",
+    87: "Invalid parameter.",
+    1314: "Privilege not held; elevation is required.",
+}
+
 
 def parse_cpu_list(value: str) -> list[int]:
     """Expand a CPU list such as ``0,2-4``."""
@@ -55,13 +66,45 @@ def validate_affinity(cpus: Iterable[int], pid: int | None = None) -> list[int]:
     selected = sorted(set(cpus))
     if not selected or min(selected) < 0:
         raise ValueError("CPU IDs must be non-negative")
-    logical_count = os.cpu_count() or 0
-    if logical_count and max(selected) >= logical_count:
-        raise ValueError(
-            f"CPU {max(selected)} is outside the logical CPU range 0-{logical_count - 1}"
-        )
     target = pid or os.getpid()
-    if sys.platform != "win32" and hasattr(os, "sched_getaffinity"):
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel32, process = open_windows_process(0x0400, target)
+        try:
+            process_mask = ctypes.c_size_t()
+            system_mask = ctypes.c_size_t()
+            if not kernel32.GetProcessAffinityMask(
+                process,
+                ctypes.byref(process_mask),
+                ctypes.byref(system_mask),
+            ):
+                error = ctypes.get_last_error()
+                hint = WIN32_ERROR_HINTS.get(error)
+                detail = f" (Hint: {hint})" if hint else ""
+                raise SystemCallError(
+                    f"GetProcessAffinityMask failed (Win32 error {error}){detail}"
+                )
+        finally:
+            kernel32.CloseHandle(process)
+        available = {
+            cpu
+            for cpu in range(system_mask.value.bit_length())
+            if system_mask.value & (1 << cpu)
+        }
+        unavailable = sorted(set(selected) - available)
+        if unavailable:
+            raise ValueError(
+                f"CPU(s) {', '.join(map(str, unavailable))} are not available "
+                f"(system mask: {system_mask.value:#x})"
+            )
+    elif hasattr(os, "sched_getaffinity"):
+        logical_count = os.cpu_count() or 0
+        if logical_count and max(selected) >= logical_count:
+            raise ValueError(
+                f"CPU {max(selected)} is outside the logical CPU range "
+                f"0-{logical_count - 1}"
+            )
         available = os.sched_getaffinity(target)
         unavailable = sorted(set(selected) - available)
         if unavailable:
@@ -99,7 +142,9 @@ def open_windows_process(access: int, pid: int):
             raise PermissionDeniedError(
                 "Permission denied. Please run this command from an elevated terminal."
             )
-        raise SystemCallError(f"OpenProcess failed (Win32 error {error})")
+        hint = WIN32_ERROR_HINTS.get(error)
+        detail = f" Hint: {hint}" if hint else ""
+        raise SystemCallError(f"OpenProcess failed (Win32 error {error}).{detail}")
     return kernel32, process
 
 
@@ -327,7 +372,10 @@ def trim_memory(pid: int | None = None) -> bool:
         kernel32.SetProcessWorkingSetSizeEx.restype = wintypes.BOOL
         try:
             if not kernel32.SetProcessWorkingSetSizeEx(
-                process, ctypes.c_size_t(-1).value, ctypes.c_size_t(-1).value, 0x1
+                process,
+                ctypes.c_size_t(-1).value,
+                ctypes.c_size_t(-1).value,
+                QUOTA_LIMITS_HARDWS_MIN_ENABLE,
             ):
                 error = ctypes.get_last_error()
                 if error in (5, 1314):

@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 
 from .parallel import cpu_work, map_processes, map_threaded
@@ -245,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
                     "change": {
                         "priority": args.priority,
                         "affinity": cpus,
-                        "power": None if args.no_power else "high performance",
+                        "power": None if args.no_power else HIGH_PERFORMANCE_GUID,
                     },
                 }, ensure_ascii=False, indent=2))
                 return 0
