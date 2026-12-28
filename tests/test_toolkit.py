@@ -1,6 +1,7 @@
 import os
 import errno
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -31,6 +32,18 @@ class ParallelTests(unittest.TestCase):
         result = benchmark(lambda: 1 + 1, repeat=2)
         self.assertGreater(result["min_seconds"], 0)
         self.assertEqual(result["repeat"], 2.0)
+
+    def test_examples_run_directly_from_source_checkout(self):
+        root = Path(__file__).resolve().parents[1]
+        result = subprocess.run(
+            [sys.executable, "examples/02_power_plan.py"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class AffinityTests(unittest.TestCase):
