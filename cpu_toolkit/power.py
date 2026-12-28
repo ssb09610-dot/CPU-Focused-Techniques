@@ -10,6 +10,8 @@ import sys
 import time
 from pathlib import Path
 
+from .system import ToolkitError
+
 
 _PLAN_CACHE: tuple[float, list[str]] | None = None
 _PLAN_CACHE_TTL_SECONDS = 30
@@ -41,12 +43,18 @@ def _decode_powercfg_output(data: bytes) -> str:
 
 
 def _run_powercfg(arguments: list[str]) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(
-        ["powercfg", *arguments],
-        capture_output=True,
-        text=False,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            ["powercfg", *arguments],
+            capture_output=True,
+            text=False,
+            check=False,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ToolkitError(
+            "powercfg timed out after 10 seconds. The operation was not completed."
+        ) from error
 
 
 def power_status() -> dict[str, str]:

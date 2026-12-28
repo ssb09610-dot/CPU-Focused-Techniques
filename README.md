@@ -19,6 +19,15 @@
 
 需要 Python 3.10 或更新版本。
 
+在 Windows PowerShell 建議建立並啟用虛擬環境，避免汙染全域 Python：
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -e .
+```
+
 ```bash
 python -m cpu_toolkit.cli status
 ```

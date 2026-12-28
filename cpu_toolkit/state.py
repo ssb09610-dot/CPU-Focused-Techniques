@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .power import power_status
 from .system import (
+    ToolkitError,
     get_affinity,
     get_process_identity,
     get_priority,
@@ -24,15 +25,25 @@ from .system import (
 logger = logging.getLogger(__name__)
 
 
+def _state_directory(platform: str | None = None) -> Path:
+    platform = os.name if platform is None else platform
+    if platform == "nt":
+        base = os.environ.get("LOCALAPPDATA")
+        if base:
+            return Path(base) / "cpu-toolkit"
+        return Path.home() / "AppData" / "Local" / "cpu-toolkit"
+
+    base = os.environ.get("XDG_STATE_HOME")
+    if base:
+        return Path(base) / "cpu-toolkit"
+    return Path.home() / ".local" / "state" / "cpu-toolkit"
+
+
 def state_path(name: str = "default", *, strict_acl: bool = True) -> Path:
     if not strict_acl:
         raise RuntimeError("Insecure state ACL opt-out is not supported.")
     safe_name = re.sub(r"[^A-Za-z0-9_.-]", "-", name).strip(".-") or "default"
-    base = os.environ.get("XDG_STATE_HOME")
-    if base:
-        directory = Path(base) / "cpu-toolkit"
-    else:
-        directory = Path.home() / ".cpu-toolkit"
+    directory = _state_directory()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if os.name != "nt":
         directory.chmod(directory.stat().st_mode | stat.S_IRWXU)
@@ -66,6 +77,7 @@ def _windows_current_principal() -> str | None:
             capture_output=True,
             text=False,
             check=False,
+            timeout=10,
         )
         if result.returncode == 0:
             text = result.stdout.decode("utf-8-sig", errors="replace")
@@ -74,6 +86,10 @@ def _windows_current_principal() -> str | None:
                 sid = rows[0][1].strip()
                 if sid.upper().startswith("S-"):
                     return f"*{sid}"
+    except subprocess.TimeoutExpired as error:
+        raise ToolkitError(
+            "whoami timed out after 10 seconds. Windows state ACL protection could not be verified."
+        ) from error
     except (OSError, csv.Error):
         pass
 
@@ -98,7 +114,12 @@ def _run_icacls(path: Path, principal: str, permissions: str) -> bool:
             capture_output=True,
             text=False,
             check=False,
+            timeout=10,
         )
+    except subprocess.TimeoutExpired as error:
+        raise ToolkitError(
+            "icacls timed out after 10 seconds. Windows state ACL protection could not be verified."
+        ) from error
     except OSError as error:
         logger.warning("Could not protect %s with icacls: %s", path, error)
         return False
@@ -130,34 +151,41 @@ def save_state(
     }
     path = state_path(name, strict_acl=strict_acl)
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-    if os.name == "nt":
-        principal = _windows_current_principal()
-        if principal:
-            protected = _run_icacls(temporary, principal, "(R,W)")
-            if strict_acl and not protected:
-                temporary.unlink(missing_ok=True)
+    try:
+        temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        if os.name == "nt":
+            principal = _windows_current_principal()
+            if principal:
+                protected = _run_icacls(temporary, principal, "(R,W)")
+                if strict_acl and not protected:
+                    raise RuntimeError(
+                        "Strict ACL mode: Windows could not protect the temporary state file."
+                    )
+            elif strict_acl:
                 raise RuntimeError(
-                    "Strict ACL mode: Windows could not protect the temporary state file."
+                    "Strict ACL mode: could not determine a Windows SID for the temporary state file."
                 )
-        elif strict_acl:
-            temporary.unlink(missing_ok=True)
-            raise RuntimeError(
-                "Strict ACL mode: could not determine a Windows SID for the temporary state file."
-            )
-    temporary.replace(path)
-    if os.name != "nt":
-        path.chmod(0o600)
-    else:
-        principal = _windows_current_principal()
-        if principal:
-            protected = _run_icacls(path, principal, "(R,W)")
-            if strict_acl and not protected:
-                raise RuntimeError(
-                    "Strict ACL mode: Windows could not protect the state file."
-                )
+        temporary.replace(path)
+        if os.name != "nt":
+            path.chmod(0o600)
         else:
-            logger.warning("Could not determine a Windows SID for ACL protection of %s", path)
+            principal = _windows_current_principal()
+            if principal:
+                protected = _run_icacls(path, principal, "(R,W)")
+                if strict_acl and not protected:
+                    path.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        "Strict ACL mode: Windows could not protect the state file."
+                    )
+            else:
+                if strict_acl:
+                    path.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        "Strict ACL mode: could not determine a Windows SID for the state file."
+                    )
+                logger.warning("Could not determine a Windows SID for ACL protection of %s", path)
+    finally:
+        temporary.unlink(missing_ok=True)
     return state
 
 

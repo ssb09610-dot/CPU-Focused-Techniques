@@ -1,5 +1,6 @@
 import os
 import errno
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -183,6 +184,38 @@ class StateTests(unittest.TestCase):
                 "*S-1-5-21-123-456-789-1001",
             )
 
+    def test_windows_principal_timeout_is_reported(self):
+        with patch.object(
+            state.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(["whoami"], 10),
+        ):
+            with self.assertRaises(state.ToolkitError):
+                state._windows_current_principal()
+
+    def test_windows_state_directory_uses_localappdata(self):
+        with patch.dict(os.environ, {"LOCALAPPDATA": "/tmp/Test/AppData/Local"}, clear=True), \
+             patch.object(state, "Path", lambda value: Path(value)):
+            directory = state._state_directory("nt")
+        self.assertEqual(
+            str(directory),
+            "/tmp/Test/AppData/Local/cpu-toolkit",
+        )
+
+    def test_save_state_cleans_temporary_file_on_acl_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            with patch.object(state, "state_path", return_value=path), \
+                 patch.object(state.os, "name", "nt"), \
+                 patch.object(state, "_windows_current_principal", return_value="*S-1-5"), \
+                 patch.object(state, "_run_icacls", return_value=False), \
+                 patch.object(state, "get_priority", return_value="normal"), \
+                 patch.object(state, "get_affinity", return_value=[0]), \
+                 patch.object(state, "power_status", return_value={"active_plan": "test"}):
+                with self.assertRaises(RuntimeError):
+                    state.save_state(os.getpid())
+            self.assertFalse(path.with_suffix(".tmp").exists())
+
     def test_icacls_failure_is_reported(self):
         result = Mock()
         result.returncode = 5
@@ -197,6 +230,19 @@ class StateTests(unittest.TestCase):
             )
         self.assertFalse(protected)
         warning.assert_called_once()
+
+    def test_icacls_timeout_is_reported(self):
+        with patch.object(
+            state.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(["icacls"], 10),
+        ):
+            with self.assertRaises(state.ToolkitError):
+                state._run_icacls(
+                    Path(r"C:\Users\Test\.cpu-toolkit"),
+                    "*S-1-5",
+                    "(R,W)",
+                )
 
     def test_state_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -238,12 +284,36 @@ class StateTests(unittest.TestCase):
         self.assertEqual(result, 0)
         clear.assert_called_once_with("lol")
 
+    def test_game_dry_run_never_requests_power_change(self):
+        with patch.object(cli.sys, "platform", "win32"), \
+             patch.object(cli, "is_system_critical_pid", return_value=False), \
+             patch.object(cli, "save_state") as save_state_mock, \
+             patch.object(cli, "set_power_plan") as set_power_plan_mock:
+            result = cli.main([
+                "game",
+                "--pid",
+                str(os.getpid()),
+                "--dry-run",
+            ])
+        self.assertEqual(result, 0)
+        save_state_mock.assert_not_called()
+        set_power_plan_mock.assert_not_called()
+
 
 class PowerPlanTests(unittest.TestCase):
     def test_power_change_requires_explicit_confirmation(self):
         with patch.object(power.sys, "platform", "win32"):
             with self.assertRaises(RuntimeError):
                 power.set_power_plan("Balanced")
+
+    def test_powercfg_timeout_is_reported(self):
+        with patch.object(
+            power.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(["powercfg"], 10),
+        ):
+            with self.assertRaises(power.ToolkitError):
+                power._run_powercfg(["/LIST"])
 
     def test_decode_powercfg_utf16_output(self):
         text = "Power Scheme GUID: 11111111-2222-3333-4444-555555555555  (高效能)"
