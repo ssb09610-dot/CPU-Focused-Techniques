@@ -27,10 +27,33 @@ from .system import (
     trim_memory,
     validate_affinity,
     REALTIME_CONFIRMATION,
+    REALTIME_ENVIRONMENT_VARIABLE,
     PROCESS_CONFIRMATION,
+    TRIM_CONFIRMATION,
 )
 from .state import clear_state, load_state, save_state
 from .system import SystemCallError, ToolkitError, PermissionDeniedError
+
+
+def is_windows_elevated() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        return bool(shell32.IsUserAnAdmin())
+    except (AttributeError, OSError):
+        return False
+
+
+def warn_elevated_cross_process(pid: int) -> None:
+    if pid != os.getpid() and is_windows_elevated():
+        print(
+            "WARNING: running elevated. Cross-process changes can affect system "
+            "stability. Verify the target PID and retain an administrator recovery method.",
+            file=sys.stderr,
+        )
 
 
 def format_bytes(value: int) -> str:
@@ -106,6 +129,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Allow trimming commonly critical system PIDs",
     )
     trim.add_argument("--allow-trim-other", action="store_true")
+    trim.add_argument(
+        "--confirm-trim-other",
+        metavar="I_UNDERSTAND_THE_RISK",
+    )
     trim.add_argument("--dry-run", action="store_true")
 
     power = subparsers.add_parser("power", help="Inspect or switch power plans")
@@ -138,7 +165,11 @@ def build_parser() -> argparse.ArgumentParser:
     restore.add_argument("--allow-power-change", action="store_true")
     restore.add_argument("--confirm-power-change", metavar="I_UNDERSTAND_THE_RISK")
     restore.add_argument("--confirm-other-process", action="store_true")
-    restore.add_argument("--strict-acl", action="store_true")
+    restore.add_argument(
+        "--allow-insecure-acl",
+        action="store_true",
+        help="Do not fail if Windows state ACL protection fails",
+    )
 
     game = subparsers.add_parser("game", help="Apply a reversible game-performance preset")
     game.add_argument("--pid", type=int, required=True)
@@ -153,7 +184,11 @@ def build_parser() -> argparse.ArgumentParser:
     game.add_argument("--allow-power-change", action="store_true")
     game.add_argument("--confirm-power-change", metavar="I_UNDERSTAND_THE_RISK")
     game.add_argument("--confirm-other-process", action="store_true")
-    game.add_argument("--strict-acl", action="store_true")
+    game.add_argument(
+        "--allow-insecure-acl",
+        action="store_true",
+        help="Do not fail if Windows state ACL protection fails",
+    )
     game.add_argument("--affinity", help="Optional CPU list, for example 2-7")
     game.add_argument("--dry-run", action="store_true")
     game.add_argument(
@@ -192,10 +227,26 @@ def main(argv: list[str] | None = None) -> int:
                     raise ToolkitError(
                         "Realtime priority requires --confirm-realtime I_UNDERSTAND_THE_RISK."
                     )
+                if (
+                    args.value == "realtime"
+                    and os.environ.get(REALTIME_ENVIRONMENT_VARIABLE)
+                    != REALTIME_CONFIRMATION
+                ):
+                    raise ToolkitError(
+                        "Realtime priority requires the environment variable "
+                        "CPU_TOOLKIT_ALLOW_REALTIME=I_UNDERSTAND_THE_RISK "
+                        "in addition to both CLI confirmations."
+                    )
                 if args.pid != os.getpid() and not args.confirm_other_process:
                     raise ToolkitError(
                         "Cross-process priority requires --confirm-other-process."
                     )
+                if is_system_critical_pid(args.pid):
+                    raise ToolkitError(
+                        f"PID {args.pid} is protected. Priority changes to critical "
+                        "system processes are blocked."
+                    )
+                warn_elevated_cross_process(args.pid)
                 if args.dry_run:
                     print(json.dumps({
                         "dry_run": True,
@@ -220,6 +271,12 @@ def main(argv: list[str] | None = None) -> int:
                     raise ToolkitError(
                         "Cross-process affinity requires --confirm-other-process."
                     )
+                if is_system_critical_pid(args.pid):
+                    raise ToolkitError(
+                        f"PID {args.pid} is protected. Affinity changes to critical "
+                        "system processes are blocked."
+                    )
+                warn_elevated_cross_process(args.pid)
                 if args.dry_run:
                     print(json.dumps({
                         "dry_run": True,
@@ -245,6 +302,21 @@ def main(argv: list[str] | None = None) -> int:
                 raise ToolkitError(
                     "Trimming another process requires --allow-trim-other."
                 )
+            if (
+                args.pid != os.getpid()
+                and args.confirm_trim_other != TRIM_CONFIRMATION
+            ):
+                raise ToolkitError(
+                    "Trimming another process requires "
+                    "--confirm-trim-other I_UNDERSTAND_THE_RISK."
+                )
+            if args.pid != os.getpid():
+                print(
+                    "WARNING: working-set trimming another process may cause immediate "
+                    "page faults and temporary slowdowns; this is only an OS hint.",
+                    file=sys.stderr,
+                )
+                warn_elevated_cross_process(args.pid)
             before = memory_usage(args.pid)
             if args.apply:
                 if args.dry_run:
@@ -259,6 +331,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.pid,
                     allow_trim_other=args.allow_trim_other,
                     allow_critical=args.allow_critical,
+                    confirmation=args.confirm_trim_other,
                 )
                 after = memory_usage(args.pid)
                 print(json.dumps({
@@ -303,12 +376,20 @@ def main(argv: list[str] | None = None) -> int:
                 raise ToolkitError(
                     "Game mode for another process requires --confirm-other-process."
                 )
-            if (
-                sys.platform == "win32"
-                and not args.no_power
-                and args.allow_power_change
-            ):
-                if not args.allow_power_change or args.confirm_power_change != POWER_CONFIRMATION:
+            if args.pid != os.getpid() and is_system_critical_pid(args.pid):
+                raise ToolkitError(
+                    f"PID {args.pid} is protected. Game mode cannot modify critical "
+                    "system processes."
+                )
+            if args.pid != os.getpid():
+                warn_elevated_cross_process(args.pid)
+            if sys.platform == "win32":
+                power_requested = args.allow_power_change or args.confirm_power_change is not None
+                if power_requested and (
+                    args.no_power
+                    or not args.allow_power_change
+                    or args.confirm_power_change != POWER_CONFIRMATION
+                ):
                     raise ToolkitError(
                         "Game mode power changes are opt-in. Use --allow-power-change "
                         "--confirm-power-change I_UNDERSTAND_THE_RISK, or --no-power."
@@ -358,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
             state = save_state(
                 args.pid,
                 args.name,
-                strict_acl=args.strict_acl,
+                strict_acl=not args.allow_insecure_acl,
                 power_changed=power_will_change,
             )
             changed = []
@@ -383,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
                         confirm_other_process=args.confirm_other_process,
                     )
                     changed.append(("affinity", state["affinity"]))
-                if sys.platform == "win32" and not args.no_power:
+                if power_will_change:
                     power_result = set_power_plan(
                         HIGH_PERFORMANCE_GUID,
                         allow_power_change=True,
@@ -428,12 +509,21 @@ def main(argv: list[str] | None = None) -> int:
             }, ensure_ascii=False, indent=2))
 
         elif args.command == "restore":
-            state = load_state(args.name, strict_acl=args.strict_acl)
+            state = load_state(
+                args.name,
+                strict_acl=not args.allow_insecure_acl,
+            )
             pid = state["pid"]
             if pid != os.getpid() and not args.confirm_other_process:
                 raise ToolkitError(
                     "Restoring another process requires --confirm-other-process."
                 )
+            if is_system_critical_pid(pid):
+                raise ToolkitError(
+                    f"PID {pid} is protected. Restore cannot modify critical "
+                    "system processes."
+                )
+            warn_elevated_cross_process(pid)
             if args.dry_run:
                 print(json.dumps({
                     "dry_run": True,

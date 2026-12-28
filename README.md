@@ -71,7 +71,8 @@ cpu-tools profile --memory
 > 危險操作預設封鎖：Realtime、其他 PID、電源計畫、工作集修剪與 strict ACL 都需要明確旗標。
 
 ```bash
-# realtime 不預設允許；兩個確認都必須提供
+# realtime 預設封鎖；需額外環境變數與兩個確認
+$env:CPU_TOOLKIT_ALLOW_REALTIME="I_UNDERSTAND_THE_RISK"
 cpu-tools priority realtime --allow-realtime --confirm-realtime I_UNDERSTAND_THE_RISK
 
 # 儲存目前設定並套用預設；若要改系統電源計畫則需明確確認
@@ -87,7 +88,7 @@ cpu-tools restore --name lol --dry-run
 
 # 跨 PID 操作與工作集修剪需要獨立確認
 cpu-tools game --pid <PID> --no-power --confirm-other-process
-cpu-tools trim --pid <PID> --apply --allow-trim-other
+cpu-tools trim --pid <PID> --apply --allow-trim-other --confirm-trim-other I_UNDERSTAND_THE_RISK
 
 # 修剪 PID 4 等核心系統程序時額外需要 allow-critical
 cpu-tools trim --pid 4 --apply --allow-critical
@@ -101,12 +102,12 @@ Windows 程序控制可能需要以系統管理員身分執行。對其他 PID �
 
 ### Windows 安全限制
 
-- Realtime 優先權需要 `--allow-realtime` 與 `--confirm-realtime I_UNDERSTAND_THE_RISK`；PID 4 等受保護程序一律禁止。
+- Realtime 優先權預設封鎖：需 `--allow-realtime`、`--confirm-realtime I_UNDERSTAND_THE_RISK`，以及環境變數 `CPU_TOOLKIT_ALLOW_REALTIME=I_UNDERSTAND_THE_RISK`；受保護系統程序一律禁止。
 - 跨 PID priority/affinity/game/restore 操作需要 `--confirm-other-process`。
-- 工作集修剪預設只允許目前程序；其他 PID 需要 `--allow-trim-other`，系統關鍵 PID 另需 `--allow-critical`。
+- 工作集修剪預設只允許目前程序；其他 PID 需要 `--allow-trim-other --confirm-trim-other I_UNDERSTAND_THE_RISK`，系統關鍵 PID 另需 `--allow-critical`。
 - 電源計畫預設不變更；`power` 與 `game` 的系統範圍變更需要 `--allow-power-change` 與 `--confirm-power-change I_UNDERSTAND_THE_RISK`。
 - Windows 目前僅支援低於 64 logical CPU 且不跨 processor group 的 affinity。超過此限制會明確拒絕。
-- `--strict-acl` 要求 state 目錄與檔案的 Windows ACL 保護成功；失敗會中止寫入或載入。
+- Windows state 的 strict ACL 為預設；目錄、暫存檔與最終檔案的保護失敗時會中止寫入或載入。僅可透過明確的 `--allow-insecure-acl` 退出此保護。
 
 ## 獨立範例
 

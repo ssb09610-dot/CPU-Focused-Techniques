@@ -97,7 +97,9 @@ def set_power_plan(
     if not allow_power_change or confirmation != POWER_CONFIRMATION:
         raise RuntimeError(
             "Power-plan changes are blocked. Pass allow_power_change=True and "
-            "confirmation='I_UNDERSTAND_THE_RISK'."
+            "confirmation='I_UNDERSTAND_THE_RISK'. WARNING: powercfg /SETACTIVE "
+            "changes the whole laptop system and may increase heat, fan noise, "
+            "power draw, and battery use."
         )
     guid_match = re.search(
         r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",

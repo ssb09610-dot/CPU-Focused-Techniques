@@ -9,7 +9,9 @@ from ctypes import wintypes
 from typing import Iterable
 
 REALTIME_CONFIRMATION = "I_UNDERSTAND_THE_RISK"
+REALTIME_ENVIRONMENT_VARIABLE = "CPU_TOOLKIT_ALLOW_REALTIME"
 PROCESS_CONFIRMATION = "I_UNDERSTAND_THE_RISK"
+TRIM_CONFIRMATION = "I_UNDERSTAND_THE_RISK"
 
 
 class ToolkitError(RuntimeError):
@@ -158,11 +160,17 @@ def set_priority(
     name = priority.lower()
     target = pid or os.getpid()
     if name == "realtime":
-        if not allow_realtime or confirmation != REALTIME_CONFIRMATION:
+        environment_ack = os.environ.get(REALTIME_ENVIRONMENT_VARIABLE)
+        if (
+            not allow_realtime
+            or confirmation != REALTIME_CONFIRMATION
+            or environment_ack != REALTIME_CONFIRMATION
+        ):
             raise PermissionDeniedError(
-                "Realtime priority is blocked. Pass allow_realtime=True and "
-                "confirmation='I_UNDERSTAND_THE_RISK'. It can make Windows "
-                "unresponsive and may require a forced reboot."
+                "Realtime priority is blocked. It requires --allow-realtime, "
+                "--confirm-realtime I_UNDERSTAND_THE_RISK, and the environment "
+                "variable CPU_TOOLKIT_ALLOW_REALTIME=I_UNDERSTAND_THE_RISK. "
+                "It can make Windows unresponsive and may require a forced reboot."
             )
         if is_system_critical_pid(target):
             raise PermissionDeniedError(
@@ -406,7 +414,53 @@ def is_system_critical_pid(pid: int) -> bool:
     if pid <= 0:
         return True
     if sys.platform == "win32":
-        return pid == 4
+        if pid == 4:
+            return True
+        try:
+            import ctypes
+
+            class ProcessName(ctypes.c_wchar * 260):
+                pass
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            kernel32.QueryFullProcessImageNameW.argtypes = [
+                wintypes.HANDLE,
+                wintypes.DWORD,
+                ctypes.POINTER(wintypes.WCHAR),
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+            process = kernel32.OpenProcess(0x1000, False, pid)
+            if not process:
+                return False
+            try:
+                buffer = ProcessName()
+                size = wintypes.DWORD(len(buffer))
+                if kernel32.QueryFullProcessImageNameW(
+                    process,
+                    0,
+                    ctypes.cast(buffer, ctypes.POINTER(wintypes.WCHAR)),
+                    ctypes.byref(size),
+                ):
+                    name = str(buffer[:size.value]).rsplit("\\", 1)[-1].lower()
+                    return name in {
+                        "smss.exe",
+                        "csrss.exe",
+                        "wininit.exe",
+                        "services.exe",
+                        "lsass.exe",
+                        "winlogon.exe",
+                        "dwm.exe",
+                        "lsaiso.exe",
+                    }
+            finally:
+                kernel32.CloseHandle(process)
+        except (AttributeError, OSError):
+            return False
     if sys.platform.startswith("linux"):
         return pid == 1
     return False
@@ -473,6 +527,7 @@ def trim_memory(
     *,
     allow_trim_other: bool = False,
     allow_critical: bool = False,
+    confirmation: str | None = None,
 ) -> bool:
     """Request memory trimming for the selected process.
 
@@ -487,6 +542,11 @@ def trim_memory(
     if target != os.getpid() and not allow_trim_other:
         raise PermissionDeniedError(
             "Trimming another process requires allow_trim_other=True."
+        )
+    if target != os.getpid() and confirmation != TRIM_CONFIRMATION:
+        raise PermissionDeniedError(
+            "Trimming another process requires confirmation='I_UNDERSTAND_THE_RISK'. "
+            "This may cause page faults and temporary slowdowns."
         )
     if sys.platform == "win32":
         import ctypes
