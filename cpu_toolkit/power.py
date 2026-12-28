@@ -12,6 +12,7 @@ from pathlib import Path
 
 _PLAN_CACHE: tuple[float, list[str]] | None = None
 _PLAN_CACHE_TTL_SECONDS = 30
+HIGH_PERFORMANCE_GUID = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
 
 
 def power_status() -> dict[str, str]:

@@ -9,7 +9,7 @@ import re
 import sys
 
 from .parallel import cpu_work, map_processes, map_threaded
-from .power import list_power_plans, power_status, set_power_plan
+from .power import HIGH_PERFORMANCE_GUID, list_power_plans, power_status, set_power_plan
 from .profile import benchmark, memory_profile, profile
 from .system import (
     is_system_critical_pid,
@@ -255,13 +255,15 @@ def main(argv: list[str] | None = None) -> int:
             power_result = None
             affinity_result = None
             try:
-                priority_result = set_priority(args.priority, args.pid)
-                changed.append(("priority", state["priority"]))
+                priority_result = None
+                if sys.platform == "win32" or args.pid == os.getpid():
+                    priority_result = set_priority(args.priority, args.pid)
+                    changed.append(("priority", state["priority"]))
                 if cpus is not None:
                     affinity_result = set_affinity(cpus, args.pid)
                     changed.append(("affinity", state["affinity"]))
                 if sys.platform == "win32" and not args.no_power:
-                    power_result = set_power_plan("高效能")
+                    power_result = set_power_plan(HIGH_PERFORMANCE_GUID)
                     changed.append(("power", state["power"]))
             except (ToolkitError, OSError, RuntimeError, NotImplementedError, PermissionError, ValueError) as error:
                 rollback_errors = []
@@ -309,8 +311,11 @@ def main(argv: list[str] | None = None) -> int:
             priority_result = affinity_result = power_result = None
             steps = []
             try:
-                if priority in ("idle", "below_normal", "normal", "above_normal", "high", "realtime"):
+                if sys.platform != "win32" and pid != os.getpid():
+                    priority_result = f"unchanged (cross-process priority unsupported): {priority}"
+                elif priority in ("idle", "below_normal", "normal", "above_normal", "high", "realtime"):
                     priority_result = set_priority(priority, pid)
+                    steps.append(("priority", priority_result))
                 elif priority.lstrip("-").isdigit():
                     nice = int(priority)
                     if nice <= -20:
@@ -323,9 +328,9 @@ def main(argv: list[str] | None = None) -> int:
                         priority_result = set_priority("idle", pid)
                     else:
                         priority_result = set_priority("normal", pid)
+                    steps.append(("priority", priority_result))
                 else:
                     priority_result = priority
-                steps.append(("priority", priority_result))
 
                 affinity_result = set_affinity(state["affinity"], pid)
                 steps.append(("affinity", affinity_result))

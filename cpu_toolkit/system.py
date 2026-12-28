@@ -76,6 +76,22 @@ def open_windows_process(access: int, pid: int):
     import ctypes
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.SetPriorityClass.restype = wintypes.BOOL
+    kernel32.GetPriorityClass.argtypes = [wintypes.HANDLE]
+    kernel32.GetPriorityClass.restype = wintypes.DWORD
+    kernel32.SetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
+    kernel32.SetProcessAffinityMask.restype = wintypes.BOOL
+    kernel32.GetProcessAffinityMask.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    kernel32.GetProcessAffinityMask.restype = wintypes.BOOL
     process = kernel32.OpenProcess(access, False, pid)
     if not process:
         error = ctypes.get_last_error()
@@ -137,7 +153,14 @@ def get_priority(pid: int | None = None) -> str:
         try:
             value = kernel32.GetPriorityClass(process)
             if not value:
-                raise OSError(ctypes.get_last_error(), "GetPriorityClass failed")
+                error = ctypes.get_last_error()
+                if error in (5, 1314):
+                    raise PermissionDeniedError(
+                        "Permission denied. Please run this command from an elevated terminal."
+                    )
+                raise SystemCallError(
+                    f"GetPriorityClass failed (Win32 error {error})"
+                )
         finally:
             kernel32.CloseHandle(process)
         reverse = {value: name for name, value in WINDOWS_PRIORITY_NAMES.items()}
@@ -160,11 +183,22 @@ def set_affinity(cpus: Iterable[int], pid: int | None = None) -> list[int]:
     if sys.platform == "win32":
         import ctypes
 
+        if max(selected) >= 64:
+            raise NotImplementedError(
+                "Windows systems with processor groups require processor-group-aware affinity APIs"
+            )
         kernel32, process = open_windows_process(0x0200, target)
         mask = sum(1 << cpu for cpu in selected)
         try:
             if not kernel32.SetProcessAffinityMask(process, mask):
-                raise OSError(ctypes.get_last_error(), "SetProcessAffinityMask failed")
+                error = ctypes.get_last_error()
+                if error in (5, 1314):
+                    raise PermissionDeniedError(
+                        "Permission denied. Please run this command from an elevated terminal."
+                    )
+                raise SystemCallError(
+                    f"SetProcessAffinityMask failed (Win32 error {error})"
+                )
         finally:
             kernel32.CloseHandle(process)
         return selected
@@ -183,12 +217,19 @@ def get_affinity(pid: int | None = None) -> list[int]:
 
         kernel32, process = open_windows_process(0x0400, target)
         try:
-            process_mask = wintypes.DWORD()
-            system_mask = wintypes.DWORD()
+            process_mask = ctypes.c_size_t()
+            system_mask = ctypes.c_size_t()
             if not kernel32.GetProcessAffinityMask(
                 process, ctypes.byref(process_mask), ctypes.byref(system_mask)
             ):
-                raise OSError(ctypes.get_last_error(), "GetProcessAffinityMask failed")
+                error = ctypes.get_last_error()
+                if error in (5, 1314):
+                    raise PermissionDeniedError(
+                        "Permission denied. Please run this command from an elevated terminal."
+                    )
+                raise SystemCallError(
+                    f"GetProcessAffinityMask failed (Win32 error {error})"
+                )
         finally:
             kernel32.CloseHandle(process)
         mask = process_mask.value
@@ -230,17 +271,30 @@ def memory_usage(pid: int | None = None) -> dict[str, int]:
                 ("PeakPagefileUsage", ctypes.c_size_t),
             ]
 
-        kernel32 = ctypes.WinDLL("psapi", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        psapi.GetProcessMemoryInfo.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(ProcessMemoryCounters),
+            wintypes.DWORD,
+        ]
+        psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
         counters = ProcessMemoryCounters()
         counters.cb = ctypes.sizeof(counters)
-        process = ctypes.windll.kernel32.OpenProcess(0x0400, False, target)
+        kernel32, process = open_windows_process(0x0400, target)
         try:
-            if not kernel32.GetProcessMemoryInfo(
+            if not psapi.GetProcessMemoryInfo(
                 process, ctypes.byref(counters), ctypes.sizeof(counters)
             ):
-                raise OSError(ctypes.get_last_error(), "GetProcessMemoryInfo failed")
+                error = ctypes.get_last_error()
+                if error in (5, 1314):
+                    raise PermissionDeniedError(
+                        "Permission denied. Please run this command from an elevated terminal."
+                    )
+                raise SystemCallError(
+                    f"GetProcessMemoryInfo failed (Win32 error {error})"
+                )
         finally:
-            ctypes.windll.kernel32.CloseHandle(process)
+            kernel32.CloseHandle(process)
         return {"rss": counters.WorkingSetSize, "vms": counters.PagefileUsage}
 
     fields: dict[str, int] = {}
@@ -263,15 +317,26 @@ def trim_memory(pid: int | None = None) -> bool:
     if sys.platform == "win32":
         import ctypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        process = kernel32.OpenProcess(0x001F0FFF, False, target)
-        if not process:
-            raise OSError(ctypes.get_last_error(), "OpenProcess failed")
+        kernel32, process = open_windows_process(0x0400 | 0x0100, target)
+        kernel32.SetProcessWorkingSetSizeEx.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            wintypes.DWORD,
+        ]
+        kernel32.SetProcessWorkingSetSizeEx.restype = wintypes.BOOL
         try:
             if not kernel32.SetProcessWorkingSetSizeEx(
                 process, ctypes.c_size_t(-1).value, ctypes.c_size_t(-1).value, 0x1
             ):
-                raise OSError(ctypes.get_last_error(), "SetProcessWorkingSetSizeEx failed")
+                error = ctypes.get_last_error()
+                if error in (5, 1314):
+                    raise PermissionDeniedError(
+                        "Permission denied. Please run this command from an elevated terminal."
+                    )
+                raise SystemCallError(
+                    f"SetProcessWorkingSetSizeEx failed (Win32 error {error})"
+                )
         finally:
             kernel32.CloseHandle(process)
         return True
