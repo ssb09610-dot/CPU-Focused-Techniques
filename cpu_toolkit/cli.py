@@ -26,11 +26,32 @@ from .system import (
     set_priority,
     trim_memory,
     validate_affinity,
-    REALTIME_CONFIRMATION,
     PROCESS_CONFIRMATION,
+    TRIM_CONFIRMATION,
 )
 from .state import clear_state, load_state, save_state
 from .system import SystemCallError, ToolkitError, PermissionDeniedError
+
+
+def is_windows_elevated() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        return bool(shell32.IsUserAnAdmin())
+    except (AttributeError, OSError):
+        return False
+
+
+def warn_elevated_cross_process(pid: int) -> None:
+    if pid != os.getpid() and is_windows_elevated():
+        print(
+            "WARNING: running elevated. Cross-process changes can affect system "
+            "stability. Verify the target PID and retain an administrator recovery method.",
+            file=sys.stderr,
+        )
 
 
 def format_bytes(value: int) -> str:
@@ -71,19 +92,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     priority = subparsers.add_parser("priority", help="Set process priority")
     priority.add_argument("value", nargs="?", choices=[
-        "idle", "below_normal", "normal", "above_normal", "high", "realtime"
+        "idle", "below_normal", "normal", "above_normal", "high"
     ])
     priority.add_argument("--pid", type=int, default=os.getpid())
-    priority.add_argument(
-        "--allow-realtime",
-        action="store_true",
-        help="Explicitly allow the dangerous realtime priority",
-    )
-    priority.add_argument(
-        "--confirm-realtime",
-        metavar="I_UNDERSTAND_THE_RISK",
-        help="Exact acknowledgement required for realtime priority",
-    )
     priority.add_argument(
         "--confirm-other-process",
         action="store_true",
@@ -100,19 +111,18 @@ def build_parser() -> argparse.ArgumentParser:
     trim = subparsers.add_parser("trim", help="Inspect or trim process memory")
     trim.add_argument("--pid", type=int, default=os.getpid())
     trim.add_argument("--apply", action="store_true")
-    trim.add_argument(
-        "--allow-critical",
-        action="store_true",
-        help="Allow trimming commonly critical system PIDs",
-    )
     trim.add_argument("--allow-trim-other", action="store_true")
+    trim.add_argument(
+        "--confirm-trim-other",
+        metavar="I_UNDERSTAND_THE_RISK",
+    )
     trim.add_argument("--dry-run", action="store_true")
 
     power = subparsers.add_parser("power", help="Inspect or switch power plans")
     power.add_argument("identifier", nargs="?", help="Windows power-plan GUID or name")
     power.add_argument("--list", action="store_true")
     power.add_argument("--dry-run", action="store_true")
-    power.add_argument("--allow-power-change", action="store_true")
+    power.add_argument("--force-power-change", action="store_true")
     power.add_argument("--confirm-power-change", metavar="I_UNDERSTAND_THE_RISK")
 
     parallel = subparsers.add_parser("parallel", help="Compare thread and process parallelism")
@@ -135,10 +145,9 @@ def build_parser() -> argparse.ArgumentParser:
     restore = subparsers.add_parser("restore", help="Restore settings saved before game mode")
     restore.add_argument("--name", default="default")
     restore.add_argument("--dry-run", action="store_true")
-    restore.add_argument("--allow-power-change", action="store_true")
+    restore.add_argument("--force-power-change", action="store_true")
     restore.add_argument("--confirm-power-change", metavar="I_UNDERSTAND_THE_RISK")
     restore.add_argument("--confirm-other-process", action="store_true")
-    restore.add_argument("--strict-acl", action="store_true")
 
     game = subparsers.add_parser("game", help="Apply a reversible game-performance preset")
     game.add_argument("--pid", type=int, required=True)
@@ -149,18 +158,11 @@ def build_parser() -> argparse.ArgumentParser:
         default="high",
         help="Priority to apply (default: high)",
     )
-    game.add_argument("--no-power", action="store_true")
-    game.add_argument("--allow-power-change", action="store_true")
+    game.add_argument("--force-power-change", action="store_true")
     game.add_argument("--confirm-power-change", metavar="I_UNDERSTAND_THE_RISK")
     game.add_argument("--confirm-other-process", action="store_true")
-    game.add_argument("--strict-acl", action="store_true")
     game.add_argument("--affinity", help="Optional CPU list, for example 2-7")
     game.add_argument("--dry-run", action="store_true")
-    game.add_argument(
-        "--allow-realtime",
-        action="store_true",
-        help=argparse.SUPPRESS,
-    )
     return parser
 
 
@@ -182,20 +184,16 @@ def main(argv: list[str] | None = None) -> int:
 
         elif args.command == "priority":
             if args.value:
-                if args.value == "realtime" and not args.allow_realtime:
-                    raise ToolkitError(
-                        "Realtime priority is dangerous and may make the system unresponsive. "
-                        "Re-run with --allow-realtime --confirm-realtime I_UNDERSTAND_THE_RISK "
-                        "only if you understand that a forced reboot may be required."
-                    )
-                if args.value == "realtime" and args.confirm_realtime != REALTIME_CONFIRMATION:
-                    raise ToolkitError(
-                        "Realtime priority requires --confirm-realtime I_UNDERSTAND_THE_RISK."
-                    )
                 if args.pid != os.getpid() and not args.confirm_other_process:
                     raise ToolkitError(
                         "Cross-process priority requires --confirm-other-process."
                     )
+                if is_system_critical_pid(args.pid):
+                    raise ToolkitError(
+                        f"PID {args.pid} is protected. Priority changes to critical "
+                        "system processes are blocked."
+                    )
+                warn_elevated_cross_process(args.pid)
                 if args.dry_run:
                     print(json.dumps({
                         "dry_run": True,
@@ -206,8 +204,6 @@ def main(argv: list[str] | None = None) -> int:
                 print(set_priority(
                     args.value,
                     args.pid,
-                    allow_realtime=args.allow_realtime,
-                    confirmation=args.confirm_realtime,
                     confirm_other_process=args.confirm_other_process,
                 ))
             else:
@@ -220,6 +216,12 @@ def main(argv: list[str] | None = None) -> int:
                     raise ToolkitError(
                         "Cross-process affinity requires --confirm-other-process."
                     )
+                if is_system_critical_pid(args.pid):
+                    raise ToolkitError(
+                        f"PID {args.pid} is protected. Affinity changes to critical "
+                        "system processes are blocked."
+                    )
+                warn_elevated_cross_process(args.pid)
                 if args.dry_run:
                     print(json.dumps({
                         "dry_run": True,
@@ -236,15 +238,30 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(get_affinity(args.pid)))
 
         elif args.command == "trim":
-            if is_system_critical_pid(args.pid) and not args.allow_critical:
+            if is_system_critical_pid(args.pid):
                 raise ToolkitError(
                     f"PID {args.pid} is a protected system process. "
-                    "Re-run with --allow-critical only if you intentionally need to inspect or trim it."
+                    "Operations on protected system processes are blocked."
                 )
             if args.pid != os.getpid() and not args.allow_trim_other:
                 raise ToolkitError(
                     "Trimming another process requires --allow-trim-other."
                 )
+            if (
+                args.pid != os.getpid()
+                and args.confirm_trim_other != TRIM_CONFIRMATION
+            ):
+                raise ToolkitError(
+                    "Trimming another process requires "
+                    "--confirm-trim-other I_UNDERSTAND_THE_RISK."
+                )
+            if args.pid != os.getpid():
+                print(
+                    "WARNING: working-set trimming another process may cause immediate "
+                    "page faults and temporary slowdowns; this is only an OS hint.",
+                    file=sys.stderr,
+                )
+                warn_elevated_cross_process(args.pid)
             before = memory_usage(args.pid)
             if args.apply:
                 if args.dry_run:
@@ -258,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
                 changed = trim_memory(
                     args.pid,
                     allow_trim_other=args.allow_trim_other,
-                    allow_critical=args.allow_critical,
+                    confirmation=args.confirm_trim_other,
                 )
                 after = memory_usage(args.pid)
                 print(json.dumps({
@@ -280,19 +297,19 @@ def main(argv: list[str] | None = None) -> int:
                         "dry_run": True,
                         "change": f"power_plan={args.identifier}",
                         "allowed": bool(
-                            args.allow_power_change
+                            args.force_power_change
                             and args.confirm_power_change == POWER_CONFIRMATION
                         ),
                     }, ensure_ascii=False, indent=2))
                     return 0
-                if not args.allow_power_change or args.confirm_power_change != POWER_CONFIRMATION:
+                if not args.force_power_change or args.confirm_power_change != POWER_CONFIRMATION:
                     raise ToolkitError(
-                        "Power-plan changes require --allow-power-change "
+                        "Power-plan changes require --force-power-change "
                         "--confirm-power-change I_UNDERSTAND_THE_RISK."
                     )
                 print(set_power_plan(
                     args.identifier,
-                    allow_power_change=True,
+                    force_power_change=True,
                     confirmation=args.confirm_power_change,
                 ))
             else:
@@ -303,15 +320,25 @@ def main(argv: list[str] | None = None) -> int:
                 raise ToolkitError(
                     "Game mode for another process requires --confirm-other-process."
                 )
-            if (
-                sys.platform == "win32"
-                and not args.no_power
-                and args.allow_power_change
-            ):
-                if not args.allow_power_change or args.confirm_power_change != POWER_CONFIRMATION:
+            if is_system_critical_pid(args.pid):
+                raise ToolkitError(
+                    f"PID {args.pid} is protected. Game mode cannot modify critical "
+                    "system processes."
+                )
+            if args.pid != os.getpid():
+                warn_elevated_cross_process(args.pid)
+            if sys.platform == "win32":
+                power_requested = (
+                    args.force_power_change
+                    or args.confirm_power_change is not None
+                )
+                if power_requested and (
+                    not args.force_power_change
+                    or args.confirm_power_change != POWER_CONFIRMATION
+                ):
                     raise ToolkitError(
-                        "Game mode power changes are opt-in. Use --allow-power-change "
-                        "--confirm-power-change I_UNDERSTAND_THE_RISK, or --no-power."
+                        "Game mode power changes require --force-power-change "
+                        "--confirm-power-change I_UNDERSTAND_THE_RISK."
                     )
             if args.affinity:
                 cpus = parse_cpu_list(args.affinity)
@@ -331,8 +358,7 @@ def main(argv: list[str] | None = None) -> int:
                 planned_power = (
                     HIGH_PERFORMANCE_GUID
                     if sys.platform == "win32"
-                    and not args.no_power
-                    and args.allow_power_change
+                    and args.force_power_change
                     and args.confirm_power_change == POWER_CONFIRMATION
                     else None
                 )
@@ -351,14 +377,13 @@ def main(argv: list[str] | None = None) -> int:
 
             power_will_change = (
                 sys.platform == "win32"
-                and not args.no_power
-                and args.allow_power_change
+                and args.force_power_change
                 and args.confirm_power_change == POWER_CONFIRMATION
             )
             state = save_state(
                 args.pid,
                 args.name,
-                strict_acl=args.strict_acl,
+                strict_acl=True,
                 power_changed=power_will_change,
             )
             changed = []
@@ -383,10 +408,10 @@ def main(argv: list[str] | None = None) -> int:
                         confirm_other_process=args.confirm_other_process,
                     )
                     changed.append(("affinity", state["affinity"]))
-                if sys.platform == "win32" and not args.no_power:
+                if power_will_change:
                     power_result = set_power_plan(
                         HIGH_PERFORMANCE_GUID,
-                        allow_power_change=True,
+                        force_power_change=True,
                         confirmation=args.confirm_power_change,
                     )
                     changed.append(("power", state["power"]))
@@ -409,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
                         elif kind == "power" and sys.platform == "win32":
                             set_power_plan(
                                 original["active_plan"],
-                                allow_power_change=True,
+                                force_power_change=True,
                                 confirmation=args.confirm_power_change,
                             )
                     except Exception as rollback_error:
@@ -428,12 +453,21 @@ def main(argv: list[str] | None = None) -> int:
             }, ensure_ascii=False, indent=2))
 
         elif args.command == "restore":
-            state = load_state(args.name, strict_acl=args.strict_acl)
+            state = load_state(
+                args.name,
+                strict_acl=True,
+            )
             pid = state["pid"]
             if pid != os.getpid() and not args.confirm_other_process:
                 raise ToolkitError(
                     "Restoring another process requires --confirm-other-process."
                 )
+            if is_system_critical_pid(pid):
+                raise ToolkitError(
+                    f"PID {pid} is protected. Restore cannot modify critical "
+                    "system processes."
+                )
+            warn_elevated_cross_process(pid)
             if args.dry_run:
                 print(json.dumps({
                     "dry_run": True,
@@ -455,12 +489,12 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 if sys.platform != "win32" and pid != os.getpid():
                     priority_result = f"unchanged (cross-process priority unsupported): {priority}"
-                elif priority in ("idle", "below_normal", "normal", "above_normal", "high", "realtime"):
-                    if priority == "realtime":
-                        raise ToolkitError(
-                            "Restore refuses realtime priority. A saved realtime state must be "
-                            "restored manually with explicit realtime confirmation."
-                        )
+                elif str(priority).lower() == "realtime":
+                    raise ToolkitError(
+                        "Restore refuses realtime priority. Realtime priority is "
+                        "permanently blocked."
+                    )
+                elif priority in ("idle", "below_normal", "normal", "above_normal", "high"):
                     priority_result = set_priority(
                         priority,
                         pid,
@@ -513,14 +547,14 @@ def main(argv: list[str] | None = None) -> int:
                     and state.get("power_changed", True)
                     and state["power"].get("active_plan")
                 ):
-                    if not args.allow_power_change or args.confirm_power_change != POWER_CONFIRMATION:
+                    if not args.force_power_change or args.confirm_power_change != POWER_CONFIRMATION:
                         raise ToolkitError(
-                            "Restore of a Windows power plan requires --allow-power-change "
+                            "Restore of a Windows power plan requires --force-power-change "
                             "--confirm-power-change I_UNDERSTAND_THE_RISK."
                         )
                     power_result = set_power_plan(
                         state["power"]["active_plan"],
-                        allow_power_change=True,
+                        force_power_change=True,
                         confirmation=args.confirm_power_change,
                     )
                     steps.append(("power", power_result))
@@ -544,7 +578,7 @@ def main(argv: list[str] | None = None) -> int:
                             if sys.platform == "win32":
                                 set_power_plan(
                                     current_power["active_plan"],
-                                    allow_power_change=True,
+                                    force_power_change=True,
                                     confirmation=args.confirm_power_change,
                                 )
                     except Exception as rollback_error:

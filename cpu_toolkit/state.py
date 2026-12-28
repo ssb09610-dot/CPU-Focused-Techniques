@@ -24,7 +24,9 @@ from .system import (
 logger = logging.getLogger(__name__)
 
 
-def state_path(name: str = "default", *, strict_acl: bool = False) -> Path:
+def state_path(name: str = "default", *, strict_acl: bool = True) -> Path:
+    if not strict_acl:
+        raise RuntimeError("Insecure state ACL opt-out is not supported.")
     safe_name = re.sub(r"[^A-Za-z0-9_.-]", "-", name).strip(".-") or "default"
     base = os.environ.get("XDG_STATE_HOME")
     if base:
@@ -113,7 +115,7 @@ def save_state(
     pid: int,
     name: str = "default",
     *,
-    strict_acl: bool = False,
+    strict_acl: bool = True,
     power_changed: bool = False,
 ) -> dict:
     state = {
@@ -163,7 +165,7 @@ def load_state(
     name: str = "default",
     *,
     verify_identity: bool = True,
-    strict_acl: bool = False,
+    strict_acl: bool = True,
 ) -> dict:
     path = state_path(name, strict_acl=strict_acl)
     if not path.exists():

@@ -71,12 +71,12 @@ cpu-tools profile --memory
 > 危險操作預設封鎖：Realtime、其他 PID、電源計畫、工作集修剪與 strict ACL 都需要明確旗標。
 
 ```bash
-# realtime 不預設允許；兩個確認都必須提供
-cpu-tools priority realtime --allow-realtime --confirm-realtime I_UNDERSTAND_THE_RISK
+# realtime 優先權已完全封鎖
+cpu-tools priority realtime
 
 # 儲存目前設定並套用預設；若要改系統電源計畫則需明確確認
-cpu-tools game --pid <PID> --no-power
-cpu-tools game --pid <PID> --allow-power-change --confirm-power-change I_UNDERSTAND_THE_RISK
+cpu-tools game --pid <PID>
+cpu-tools game --pid <PID> --force-power-change --confirm-power-change I_UNDERSTAND_THE_RISK
 
 # 還原 game 命令前的設定
 cpu-tools restore
@@ -86,11 +86,11 @@ cpu-tools game --pid <PID> --name lol --priority above_normal --affinity 2-7 --d
 cpu-tools restore --name lol --dry-run
 
 # 跨 PID 操作與工作集修剪需要獨立確認
-cpu-tools game --pid <PID> --no-power --confirm-other-process
-cpu-tools trim --pid <PID> --apply --allow-trim-other
+cpu-tools game --pid <PID> --confirm-other-process
+cpu-tools trim --pid <PID> --apply --allow-trim-other --confirm-trim-other I_UNDERSTAND_THE_RISK
 
-# 修剪 PID 4 等核心系統程序時額外需要 allow-critical
-cpu-tools trim --pid 4 --apply --allow-critical
+# 系統關鍵 PID 一律拒絕修剪
+cpu-tools trim --pid 4 --apply
 
 # Windows 可用中文或英文計畫名稱
 cpu-tools power 高效能
@@ -101,12 +101,12 @@ Windows 程序控制可能需要以系統管理員身分執行。對其他 PID �
 
 ### Windows 安全限制
 
-- Realtime 優先權需要 `--allow-realtime` 與 `--confirm-realtime I_UNDERSTAND_THE_RISK`；PID 4 等受保護程序一律禁止。
+- Realtime 優先權已完全封鎖，包括函式庫與 CLI 呼叫；受保護系統程序一律禁止 priority/affinity/trim。
 - 跨 PID priority/affinity/game/restore 操作需要 `--confirm-other-process`。
-- 工作集修剪預設只允許目前程序；其他 PID 需要 `--allow-trim-other`，系統關鍵 PID 另需 `--allow-critical`。
-- 電源計畫預設不變更；`power` 與 `game` 的系統範圍變更需要 `--allow-power-change` 與 `--confirm-power-change I_UNDERSTAND_THE_RISK`。
+- 工作集修剪預設只允許目前程序；其他 PID 需要 `--allow-trim-other --confirm-trim-other I_UNDERSTAND_THE_RISK`，系統關鍵 PID 一律拒絕。
+- 電源計畫預設不變更；`power` 與 `game` 的系統範圍變更需要 `--force-power-change` 與 `--confirm-power-change I_UNDERSTAND_THE_RISK`。
 - Windows 目前僅支援低於 64 logical CPU 且不跨 processor group 的 affinity。超過此限制會明確拒絕。
-- `--strict-acl` 要求 state 目錄與檔案的 Windows ACL 保護成功；失敗會中止寫入或載入。
+- Windows state 的 strict ACL 永遠為預設；目錄、暫存檔與最終檔案的保護失敗時會中止寫入或載入。
 
 ## 獨立範例
 

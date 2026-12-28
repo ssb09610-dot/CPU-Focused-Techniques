@@ -8,8 +8,8 @@ import errno
 from ctypes import wintypes
 from typing import Iterable
 
-REALTIME_CONFIRMATION = "I_UNDERSTAND_THE_RISK"
 PROCESS_CONFIRMATION = "I_UNDERSTAND_THE_RISK"
+TRIM_CONFIRMATION = "I_UNDERSTAND_THE_RISK"
 
 
 class ToolkitError(RuntimeError):
@@ -30,7 +30,6 @@ WINDOWS_PRIORITY_NAMES = {
     "normal": 0x00000020,
     "above_normal": 0x00008000,
     "high": 0x00000080,
-    "realtime": 0x00000100,
 }
 
 QUOTA_LIMITS_HARDWS_MIN_ENABLE = 0x00000001
@@ -70,7 +69,11 @@ def validate_affinity(cpus: Iterable[int], pid: int | None = None) -> list[int]:
     selected = sorted(set(cpus))
     if not selected or min(selected) < 0:
         raise ValueError("CPU IDs must be non-negative")
-    target = pid or os.getpid()
+    target = os.getpid() if pid is None else pid
+    if is_system_critical_pid(target):
+        raise PermissionDeniedError(
+            "Affinity validation is prohibited for protected system processes."
+        )
     if sys.platform == "win32":
         import ctypes
 
@@ -150,24 +153,22 @@ def set_priority(
     priority: str,
     pid: int | None = None,
     *,
-    allow_realtime: bool = False,
-    confirmation: str | None = None,
     confirm_other_process: bool = False,
 ) -> str:
     """Set process priority. Windows and POSIX both supported."""
     name = priority.lower()
-    target = pid or os.getpid()
-    if name == "realtime":
-        if not allow_realtime or confirmation != REALTIME_CONFIRMATION:
-            raise PermissionDeniedError(
-                "Realtime priority is blocked. Pass allow_realtime=True and "
-                "confirmation='I_UNDERSTAND_THE_RISK'. It can make Windows "
-                "unresponsive and may require a forced reboot."
-            )
-        if is_system_critical_pid(target):
-            raise PermissionDeniedError(
-                "Realtime priority is prohibited for protected system PIDs."
-            )
+    target = os.getpid() if pid is None else pid
+    valid_names = (
+        WINDOWS_PRIORITY_NAMES
+        if sys.platform == "win32"
+        else {"idle", "below_normal", "normal", "above_normal", "high"}
+    )
+    if name not in valid_names:
+        raise ValueError(f"unknown priority: {priority}")
+    if is_system_critical_pid(target):
+        raise PermissionDeniedError(
+            "Priority changes are prohibited for protected system processes."
+        )
     if target != os.getpid() and not confirm_other_process:
         raise PermissionDeniedError(
             "Cross-process priority changes require confirm_other_process=True."
@@ -196,7 +197,6 @@ def set_priority(
         "normal": 0,
         "above_normal": -5,
         "high": -10,
-        "realtime": -20,
     }
     if name not in nice_delta:
         raise ValueError(f"unknown priority: {priority}")
@@ -225,7 +225,7 @@ def set_priority(
 
 def get_priority(pid: int | None = None) -> str:
     """Return a portable process-priority label."""
-    target = pid or os.getpid()
+    target = os.getpid() if pid is None else pid
     if sys.platform == "win32":
         import ctypes
 
@@ -263,7 +263,11 @@ def set_affinity(
 ) -> list[int]:
     """Set process affinity and return the selected CPU list."""
     selected = validate_affinity(cpus, pid)
-    target = pid or os.getpid()
+    target = os.getpid() if pid is None else pid
+    if is_system_critical_pid(target):
+        raise PermissionDeniedError(
+            "Affinity changes are prohibited for protected system processes."
+        )
     if target != os.getpid() and not confirm_other_process:
         raise PermissionDeniedError(
             "Cross-process affinity changes require confirm_other_process=True."
@@ -312,7 +316,7 @@ def set_affinity(
 
 def get_affinity(pid: int | None = None) -> list[int]:
     """Get process affinity."""
-    target = pid or os.getpid()
+    target = os.getpid() if pid is None else pid
     if sys.platform == "win32":
         import ctypes
 
@@ -406,15 +410,78 @@ def is_system_critical_pid(pid: int) -> bool:
     if pid <= 0:
         return True
     if sys.platform == "win32":
-        return pid == 4
+        if pid == 4:
+            return True
+        try:
+            import ctypes
+
+            class ProcessName(ctypes.c_wchar * 260):
+                pass
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            kernel32.QueryFullProcessImageNameW.argtypes = [
+                wintypes.HANDLE,
+                wintypes.DWORD,
+                ctypes.POINTER(wintypes.WCHAR),
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+            process = kernel32.OpenProcess(0x1000, False, pid)
+            if not process:
+                return False
+            try:
+                buffer = ProcessName()
+                size = wintypes.DWORD(len(buffer))
+                if kernel32.QueryFullProcessImageNameW(
+                    process,
+                    0,
+                    ctypes.cast(buffer, ctypes.POINTER(wintypes.WCHAR)),
+                    ctypes.byref(size),
+                ):
+                    name = str(buffer[:size.value]).rsplit("\\", 1)[-1].lower()
+                    return name in {
+                        "smss.exe",
+                        "csrss.exe",
+                        "wininit.exe",
+                        "services.exe",
+                        "lsass.exe",
+                        "winlogon.exe",
+                        "dwm.exe",
+                        "lsaiso.exe",
+                        "svchost.exe",
+                        "registry.exe",
+                        "ntoskrnl.exe",
+                        "spoolsv.exe",
+                        "searchindexer.exe",
+                        "trustedinstaller.exe",
+                        "fontdrvhost.exe",
+                        "memory compression",
+                    }
+            finally:
+                kernel32.CloseHandle(process)
+        except (AttributeError, OSError):
+            return False
     if sys.platform.startswith("linux"):
-        return pid == 1
+        if pid == 1:
+            return True
+        try:
+            with open(f"/proc/{pid}/stat", encoding="ascii") as stat_file:
+                stat = stat_file.read().split()
+            comm = stat[1].strip("()")
+            if comm.startswith("[") and comm.endswith("]"):
+                return True
+        except (FileNotFoundError, PermissionError, IndexError, ValueError):
+            return False
     return False
 
 
 def memory_usage(pid: int | None = None) -> dict[str, int]:
     """Read RSS and virtual-memory usage; Linux provides both, Windows RSS only."""
-    target = pid or os.getpid()
+    target = os.getpid() if pid is None else pid
     if sys.platform == "win32":
         import ctypes
 
@@ -472,21 +539,26 @@ def trim_memory(
     pid: int | None = None,
     *,
     allow_trim_other: bool = False,
-    allow_critical: bool = False,
+    confirmation: str | None = None,
 ) -> bool:
     """Request memory trimming for the selected process.
 
     Windows calls SetProcessWorkingSetSize(-1, -1).
     Linux may call libc.malloc_trim(0) only when the target is the current process.
     """
-    target = pid or os.getpid()
-    if is_system_critical_pid(target) and not allow_critical:
+    target = os.getpid() if pid is None else pid
+    if is_system_critical_pid(target):
         raise PermissionDeniedError(
-            "Protected system PIDs cannot be trimmed without allow_critical=True."
+            "Memory trimming is prohibited for protected system processes."
         )
     if target != os.getpid() and not allow_trim_other:
         raise PermissionDeniedError(
             "Trimming another process requires allow_trim_other=True."
+        )
+    if target != os.getpid() and confirmation != TRIM_CONFIRMATION:
+        raise PermissionDeniedError(
+            "Trimming another process requires confirmation='I_UNDERSTAND_THE_RISK'. "
+            "This may cause page faults and temporary slowdowns."
         )
     if sys.platform == "win32":
         import ctypes

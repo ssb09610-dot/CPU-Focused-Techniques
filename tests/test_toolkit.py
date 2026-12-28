@@ -105,11 +105,34 @@ class AffinityTests(unittest.TestCase):
         self.assertEqual(result, [40, 41])
         self.assertEqual(fake.mask, (1 << 40) | (1 << 41))
 
-    def test_realtime_priority_requires_explicit_confirmation(self):
+    def test_realtime_priority_is_rejected(self):
         from cpu_toolkit import system
 
-        with self.assertRaises(system.PermissionDeniedError):
+        with self.assertRaises(ValueError):
             system.set_priority("realtime", os.getpid())
+        self.assertNotIn("realtime", system.WINDOWS_PRIORITY_NAMES)
+
+    def test_priority_affinity_and_trim_block_linux_pid_1(self):
+        from cpu_toolkit import system
+
+        with patch.object(system.sys, "platform", "linux"):
+            with self.assertRaises(system.PermissionDeniedError):
+                system.set_priority("normal", 1)
+            with self.assertRaises(system.PermissionDeniedError):
+                system.set_affinity([0], 1, confirm_other_process=True)
+            with self.assertRaises(system.PermissionDeniedError):
+                system.trim_memory(1, allow_trim_other=True, confirmation="I_UNDERSTAND_THE_RISK")
+
+    def test_priority_affinity_and_trim_block_pid_zero(self):
+        from cpu_toolkit import system
+
+        with patch.object(system.sys, "platform", "linux"):
+            with self.assertRaises(system.PermissionDeniedError):
+                system.set_priority("normal", 0)
+            with self.assertRaises(system.PermissionDeniedError):
+                system.set_affinity([0], 0, confirm_other_process=True)
+            with self.assertRaises(system.PermissionDeniedError):
+                system.trim_memory(0, allow_trim_other=True, confirmation="I_UNDERSTAND_THE_RISK")
 
     def test_critical_pid_cannot_be_trimmed_without_opt_in(self):
         from cpu_toolkit import system
@@ -127,8 +150,22 @@ class AffinityTests(unittest.TestCase):
             with self.assertRaises(system.PermissionDeniedError):
                 system.set_affinity([0], 999)
 
+    def test_cross_process_trim_requires_confirmation(self):
+        from cpu_toolkit import system
+
+        with patch.object(system.sys, "platform", "linux"):
+            with self.assertRaises(system.PermissionDeniedError):
+                system.trim_memory(
+                    999,
+                    allow_trim_other=True,
+                )
+
 
 class StateTests(unittest.TestCase):
+    def test_strict_acl_opt_out_is_rejected(self):
+        with self.assertRaises(RuntimeError):
+            state.state_path("insecure-test", strict_acl=False)
+
     def test_strict_acl_rejects_failed_directory_protection(self):
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(state, "_protect_windows_directory", return_value=False), \
