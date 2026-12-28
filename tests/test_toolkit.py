@@ -3,7 +3,7 @@ import errno
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from cpu_toolkit.parallel import cpu_work
 from cpu_toolkit.profile import benchmark
@@ -103,6 +103,31 @@ class AffinityTests(unittest.TestCase):
 
 
 class StateTests(unittest.TestCase):
+    def test_windows_principal_uses_sid(self):
+        result = Mock()
+        result.returncode = 0
+        result.stdout = b'"User","S-1-5-21-123-456-789-1001"\r\n'
+        with patch.object(state.subprocess, "run", return_value=result):
+            self.assertEqual(
+                state._windows_current_principal(),
+                "*S-1-5-21-123-456-789-1001",
+            )
+
+    def test_icacls_failure_is_reported(self):
+        result = Mock()
+        result.returncode = 5
+        result.stdout = b""
+        result.stderr = "Access denied".encode("utf-8")
+        with patch.object(state.subprocess, "run", return_value=result), \
+             patch.object(state.logger, "warning") as warning:
+            protected = state._run_icacls(
+                Path("C:/Users/Test/.cpu-toolkit"),
+                "*S-1-5-21-123-456-789-1001",
+                "(OI)(CI)(F)",
+            )
+        self.assertFalse(protected)
+        warning.assert_called_once()
+
     def test_state_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(state, "state_path", return_value=Path(directory) / "state.json"):
