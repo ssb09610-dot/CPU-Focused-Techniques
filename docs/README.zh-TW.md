@@ -50,12 +50,12 @@ Python 的執行緒適合等待型工作，CPU 密集工作可受 GIL 限制。�
 
 ## 6. 安全操作與風險控制
 
-- Realtime 優先權預設封鎖：需 `--allow-realtime`、精確確認字串 `I_UNDERSTAND_THE_RISK`，以及環境變數 `CPU_TOOLKIT_ALLOW_REALTIME=I_UNDERSTAND_THE_RISK`；受保護系統程序一律拒絕。
+- Realtime 優先權已完全封鎖，包括函式庫與 CLI 呼叫；受保護系統程序一律拒絕 priority、affinity 與 trim。
 - 優先權、親和性、遊戲模式與還原若指定其他 PID，需要 `--confirm-other-process`。
-- 工作集修剪預設只允許目前程序。修剪其他 PID 需要 `--allow-trim-other --confirm-trim-other I_UNDERSTAND_THE_RISK`；系統關鍵 PID 另需 `--allow-critical`。
-- 電源計畫預設不變更。切換或還原電源計畫需要 `--allow-power-change` 與 `--confirm-power-change I_UNDERSTAND_THE_RISK`。
+- 工作集修剪預設只允許目前程序。修剪其他 PID 需要 `--allow-trim-other --confirm-trim-other I_UNDERSTAND_THE_RISK`；系統關鍵 PID 一律拒絕。
+- 電源計畫預設不變更。切換或還原電源計畫需要 `--force-power-change` 與 `--confirm-power-change I_UNDERSTAND_THE_RISK`。
 - Windows 只支援低於 64 logical CPU 且不跨 processor group 的親和性設定；超過此限制會明確拒絕。
-- strict ACL 是預設；狀態目錄、暫存檔與最終檔案的保護失敗時會停止寫入或載入。僅可透過明確的 `--allow-insecure-acl` 退出。
+- strict ACL 永遠為預設；狀態目錄、暫存檔與最終檔案的保護失敗時會停止寫入或載入。
 - restore 現在會驗證保存的 PID identity，若 PID 已由另一個程序重新使用，會拒絕修改。
 - 所有 dry-run 不執行 mutation，僅顯示預計變更。
 

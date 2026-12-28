@@ -9,7 +9,6 @@ from ctypes import wintypes
 from typing import Iterable
 
 REALTIME_CONFIRMATION = "I_UNDERSTAND_THE_RISK"
-REALTIME_ENVIRONMENT_VARIABLE = "CPU_TOOLKIT_ALLOW_REALTIME"
 PROCESS_CONFIRMATION = "I_UNDERSTAND_THE_RISK"
 TRIM_CONFIRMATION = "I_UNDERSTAND_THE_RISK"
 
@@ -73,6 +72,10 @@ def validate_affinity(cpus: Iterable[int], pid: int | None = None) -> list[int]:
     if not selected or min(selected) < 0:
         raise ValueError("CPU IDs must be non-negative")
     target = pid or os.getpid()
+    if is_system_critical_pid(target):
+        raise PermissionDeniedError(
+            "Affinity validation is prohibited for protected system processes."
+        )
     if sys.platform == "win32":
         import ctypes
 
@@ -152,30 +155,20 @@ def set_priority(
     priority: str,
     pid: int | None = None,
     *,
-    allow_realtime: bool = False,
-    confirmation: str | None = None,
     confirm_other_process: bool = False,
 ) -> str:
     """Set process priority. Windows and POSIX both supported."""
     name = priority.lower()
     target = pid or os.getpid()
     if name == "realtime":
-        environment_ack = os.environ.get(REALTIME_ENVIRONMENT_VARIABLE)
-        if (
-            not allow_realtime
-            or confirmation != REALTIME_CONFIRMATION
-            or environment_ack != REALTIME_CONFIRMATION
-        ):
-            raise PermissionDeniedError(
-                "Realtime priority is blocked. It requires --allow-realtime, "
-                "--confirm-realtime I_UNDERSTAND_THE_RISK, and the environment "
-                "variable CPU_TOOLKIT_ALLOW_REALTIME=I_UNDERSTAND_THE_RISK. "
-                "It can make Windows unresponsive and may require a forced reboot."
-            )
-        if is_system_critical_pid(target):
-            raise PermissionDeniedError(
-                "Realtime priority is prohibited for protected system PIDs."
-            )
+        raise PermissionDeniedError(
+            "Realtime priority is permanently blocked because it can make "
+            "Windows unresponsive or require a forced reboot."
+        )
+    if is_system_critical_pid(target):
+        raise PermissionDeniedError(
+            "Priority changes are prohibited for protected system processes."
+        )
     if target != os.getpid() and not confirm_other_process:
         raise PermissionDeniedError(
             "Cross-process priority changes require confirm_other_process=True."
@@ -272,6 +265,10 @@ def set_affinity(
     """Set process affinity and return the selected CPU list."""
     selected = validate_affinity(cpus, pid)
     target = pid or os.getpid()
+    if is_system_critical_pid(target):
+        raise PermissionDeniedError(
+            "Affinity changes are prohibited for protected system processes."
+        )
     if target != os.getpid() and not confirm_other_process:
         raise PermissionDeniedError(
             "Cross-process affinity changes require confirm_other_process=True."
@@ -456,13 +453,30 @@ def is_system_critical_pid(pid: int) -> bool:
                         "winlogon.exe",
                         "dwm.exe",
                         "lsaiso.exe",
+                        "svchost.exe",
+                        "registry.exe",
+                        "ntoskrnl.exe",
+                        "spoolsv.exe",
+                        "searchindexer.exe",
+                        "trustedinstaller.exe",
+                        "fontdrvhost.exe",
+                        "memory compression",
                     }
             finally:
                 kernel32.CloseHandle(process)
         except (AttributeError, OSError):
             return False
     if sys.platform.startswith("linux"):
-        return pid == 1
+        if pid == 1:
+            return True
+        try:
+            with open(f"/proc/{pid}/stat", encoding="ascii") as stat_file:
+                stat = stat_file.read().split()
+            comm = stat[1].strip("()")
+            if comm.startswith("[") and comm.endswith("]"):
+                return True
+        except (FileNotFoundError, PermissionError, IndexError, ValueError):
+            return False
     return False
 
 
@@ -526,7 +540,6 @@ def trim_memory(
     pid: int | None = None,
     *,
     allow_trim_other: bool = False,
-    allow_critical: bool = False,
     confirmation: str | None = None,
 ) -> bool:
     """Request memory trimming for the selected process.
@@ -535,9 +548,9 @@ def trim_memory(
     Linux may call libc.malloc_trim(0) only when the target is the current process.
     """
     target = pid or os.getpid()
-    if is_system_critical_pid(target) and not allow_critical:
+    if is_system_critical_pid(target):
         raise PermissionDeniedError(
-            "Protected system PIDs cannot be trimmed without allow_critical=True."
+            "Memory trimming is prohibited for protected system processes."
         )
     if target != os.getpid() and not allow_trim_other:
         raise PermissionDeniedError(

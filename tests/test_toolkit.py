@@ -111,19 +111,6 @@ class AffinityTests(unittest.TestCase):
         with self.assertRaises(system.PermissionDeniedError):
             system.set_priority("realtime", os.getpid())
 
-    def test_realtime_priority_requires_environment_acknowledgement(self):
-        from cpu_toolkit import system
-
-        with patch.dict(os.environ, {}, clear=True), \
-             patch.object(system.sys, "platform", "win32"):
-            with self.assertRaises(system.PermissionDeniedError):
-                system.set_priority(
-                    "realtime",
-                    os.getpid(),
-                    allow_realtime=True,
-                    confirmation=system.REALTIME_CONFIRMATION,
-                )
-
     def test_critical_pid_cannot_be_trimmed_without_opt_in(self):
         from cpu_toolkit import system
 

@@ -88,15 +88,18 @@ def list_power_plans() -> list[str]:
 def set_power_plan(
     identifier: str,
     *,
-    allow_power_change: bool = False,
+    force_power_change: bool = False,
     confirmation: str | None = None,
 ) -> str:
     """Activate a Windows power-plan GUID or name."""
     if sys.platform != "win32":
         raise NotImplementedError("Power-plan switching is supported on Windows")
-    if not allow_power_change or confirmation != POWER_CONFIRMATION:
+    if (
+        not force_power_change
+        or confirmation != POWER_CONFIRMATION
+    ):
         raise RuntimeError(
-            "Power-plan changes are blocked. Pass allow_power_change=True and "
+            "Power-plan changes are blocked. Pass force_power_change=True and "
             "confirmation='I_UNDERSTAND_THE_RISK'. WARNING: powercfg /SETACTIVE "
             "changes the whole laptop system and may increase heat, fan noise, "
             "power draw, and battery use."
