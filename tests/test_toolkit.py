@@ -123,6 +123,17 @@ class AffinityTests(unittest.TestCase):
             with self.assertRaises(system.PermissionDeniedError):
                 system.trim_memory(1, allow_trim_other=True, confirmation="I_UNDERSTAND_THE_RISK")
 
+    def test_priority_affinity_and_trim_block_pid_zero(self):
+        from cpu_toolkit import system
+
+        with patch.object(system.sys, "platform", "linux"):
+            with self.assertRaises(system.PermissionDeniedError):
+                system.set_priority("normal", 0)
+            with self.assertRaises(system.PermissionDeniedError):
+                system.set_affinity([0], 0, confirm_other_process=True)
+            with self.assertRaises(system.PermissionDeniedError):
+                system.trim_memory(0, allow_trim_other=True, confirmation="I_UNDERSTAND_THE_RISK")
+
     def test_critical_pid_cannot_be_trimmed_without_opt_in(self):
         from cpu_toolkit import system
 

@@ -69,7 +69,7 @@ def validate_affinity(cpus: Iterable[int], pid: int | None = None) -> list[int]:
     selected = sorted(set(cpus))
     if not selected or min(selected) < 0:
         raise ValueError("CPU IDs must be non-negative")
-    target = pid or os.getpid()
+    target = os.getpid() if pid is None else pid
     if is_system_critical_pid(target):
         raise PermissionDeniedError(
             "Affinity validation is prohibited for protected system processes."
@@ -157,7 +157,7 @@ def set_priority(
 ) -> str:
     """Set process priority. Windows and POSIX both supported."""
     name = priority.lower()
-    target = pid or os.getpid()
+    target = os.getpid() if pid is None else pid
     valid_names = (
         WINDOWS_PRIORITY_NAMES
         if sys.platform == "win32"
@@ -225,7 +225,7 @@ def set_priority(
 
 def get_priority(pid: int | None = None) -> str:
     """Return a portable process-priority label."""
-    target = pid or os.getpid()
+    target = os.getpid() if pid is None else pid
     if sys.platform == "win32":
         import ctypes
 
@@ -263,7 +263,7 @@ def set_affinity(
 ) -> list[int]:
     """Set process affinity and return the selected CPU list."""
     selected = validate_affinity(cpus, pid)
-    target = pid or os.getpid()
+    target = os.getpid() if pid is None else pid
     if is_system_critical_pid(target):
         raise PermissionDeniedError(
             "Affinity changes are prohibited for protected system processes."
@@ -316,7 +316,7 @@ def set_affinity(
 
 def get_affinity(pid: int | None = None) -> list[int]:
     """Get process affinity."""
-    target = pid or os.getpid()
+    target = os.getpid() if pid is None else pid
     if sys.platform == "win32":
         import ctypes
 
@@ -481,7 +481,7 @@ def is_system_critical_pid(pid: int) -> bool:
 
 def memory_usage(pid: int | None = None) -> dict[str, int]:
     """Read RSS and virtual-memory usage; Linux provides both, Windows RSS only."""
-    target = pid or os.getpid()
+    target = os.getpid() if pid is None else pid
     if sys.platform == "win32":
         import ctypes
 
@@ -546,7 +546,7 @@ def trim_memory(
     Windows calls SetProcessWorkingSetSize(-1, -1).
     Linux may call libc.malloc_trim(0) only when the target is the current process.
     """
-    target = pid or os.getpid()
+    target = os.getpid() if pid is None else pid
     if is_system_critical_pid(target):
         raise PermissionDeniedError(
             "Memory trimming is prohibited for protected system processes."
