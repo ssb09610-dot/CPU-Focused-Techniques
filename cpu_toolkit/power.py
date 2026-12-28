@@ -14,6 +14,7 @@ from pathlib import Path
 _PLAN_CACHE: tuple[float, list[str]] | None = None
 _PLAN_CACHE_TTL_SECONDS = 30
 HIGH_PERFORMANCE_GUID = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+POWER_CONFIRMATION = "I_UNDERSTAND_THE_RISK"
 
 
 def _decode_powercfg_output(data: bytes) -> str:
@@ -84,10 +85,20 @@ def list_power_plans() -> list[str]:
     return plans
 
 
-def set_power_plan(identifier: str) -> str:
+def set_power_plan(
+    identifier: str,
+    *,
+    allow_power_change: bool = False,
+    confirmation: str | None = None,
+) -> str:
     """Activate a Windows power-plan GUID or name."""
     if sys.platform != "win32":
         raise NotImplementedError("Power-plan switching is supported on Windows")
+    if not allow_power_change or confirmation != POWER_CONFIRMATION:
+        raise RuntimeError(
+            "Power-plan changes are blocked. Pass allow_power_change=True and "
+            "confirmation='I_UNDERSTAND_THE_RISK'."
+        )
     guid_match = re.search(
         r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
         identifier,

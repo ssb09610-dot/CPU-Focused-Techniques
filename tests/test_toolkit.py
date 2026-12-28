@@ -97,12 +97,45 @@ class AffinityTests(unittest.TestCase):
         with patch.object(system.sys, "platform", "win32"), \
              patch.object(system, "validate_affinity", return_value=[40, 41]), \
              patch.object(system, "open_windows_process", return_value=(fake, 123)):
-            result = system.set_affinity([40, 41], 456)
+             result = system.set_affinity(
+                 [40, 41],
+                 456,
+                 confirm_other_process=True,
+             )
         self.assertEqual(result, [40, 41])
         self.assertEqual(fake.mask, (1 << 40) | (1 << 41))
 
+    def test_realtime_priority_requires_explicit_confirmation(self):
+        from cpu_toolkit import system
+
+        with self.assertRaises(system.PermissionDeniedError):
+            system.set_priority("realtime", os.getpid())
+
+    def test_critical_pid_cannot_be_trimmed_without_opt_in(self):
+        from cpu_toolkit import system
+
+        with patch.object(system.sys, "platform", "linux"), \
+             patch.object(system, "is_system_critical_pid", return_value=True):
+            with self.assertRaises(system.PermissionDeniedError):
+                system.trim_memory(1)
+
+    def test_cross_process_affinity_requires_confirmation(self):
+        from cpu_toolkit import system
+
+        with patch.object(system.sys, "platform", "linux"), \
+             patch.object(system, "validate_affinity", return_value=[0]):
+            with self.assertRaises(system.PermissionDeniedError):
+                system.set_affinity([0], 999)
+
 
 class StateTests(unittest.TestCase):
+    def test_strict_acl_rejects_failed_directory_protection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(state, "_protect_windows_directory", return_value=False), \
+                 patch.object(state.os, "name", "nt"):
+                with self.assertRaises(RuntimeError):
+                    state.state_path("strict-test", strict_acl=True)
+
     def test_windows_principal_uses_sid(self):
         result = Mock()
         result.returncode = 0
@@ -170,6 +203,11 @@ class StateTests(unittest.TestCase):
 
 
 class PowerPlanTests(unittest.TestCase):
+    def test_power_change_requires_explicit_confirmation(self):
+        with patch.object(power.sys, "platform", "win32"):
+            with self.assertRaises(RuntimeError):
+                power.set_power_plan("Balanced")
+
     def test_decode_powercfg_utf16_output(self):
         text = "Power Scheme GUID: 11111111-2222-3333-4444-555555555555  (高效能)"
         encoded = text.encode("utf-16")

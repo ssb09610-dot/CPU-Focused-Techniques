@@ -14,12 +14,17 @@ import subprocess
 from pathlib import Path
 
 from .power import power_status
-from .system import get_affinity, get_priority
+from .system import (
+    get_affinity,
+    get_process_identity,
+    get_priority,
+    verify_process_identity,
+)
 
 logger = logging.getLogger(__name__)
 
 
-def state_path(name: str = "default") -> Path:
+def state_path(name: str = "default", *, strict_acl: bool = False) -> Path:
     safe_name = re.sub(r"[^A-Za-z0-9_.-]", "-", name).strip(".-") or "default"
     base = os.environ.get("XDG_STATE_HOME")
     if base:
@@ -31,11 +36,15 @@ def state_path(name: str = "default") -> Path:
         directory.chmod(directory.stat().st_mode | stat.S_IRWXU)
         directory.chmod(0o700)
     else:
-        _protect_windows_directory(directory)
+        protected = _protect_windows_directory(directory)
+        if strict_acl and not protected:
+            raise RuntimeError(
+                "Strict ACL mode: Windows could not protect the CPU toolkit state directory."
+            )
     return directory / f"{safe_name}.json"
 
 
-def _protect_windows_directory(directory: Path) -> None:
+def _protect_windows_directory(directory: Path) -> bool:
     """Best-effort removal of inherited ACLs and restriction to the current user."""
     principal = _windows_current_principal()
     if not principal:
@@ -43,8 +52,8 @@ def _protect_windows_directory(directory: Path) -> None:
             "Could not determine a Windows SID for ACL protection of %s",
             directory,
         )
-        return
-    _run_icacls(directory, principal, "(OI)(CI)(F)")
+        return False
+    return _run_icacls(directory, principal, "(OI)(CI)(F)")
 
 
 def _windows_current_principal() -> str | None:
@@ -100,37 +109,76 @@ def _run_icacls(path: Path, principal: str, permissions: str) -> bool:
     return True
 
 
-def save_state(pid: int, name: str = "default") -> dict:
+def save_state(
+    pid: int,
+    name: str = "default",
+    *,
+    strict_acl: bool = False,
+    power_changed: bool = False,
+) -> dict:
     state = {
         "name": name,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "pid": pid,
+        "process_identity": get_process_identity(pid),
         "priority": get_priority(pid),
         "affinity": get_affinity(pid),
         "power": power_status(),
+        "power_changed": power_changed,
     }
-    path = state_path(name)
+    path = state_path(name, strict_acl=strict_acl)
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    if os.name == "nt":
+        principal = _windows_current_principal()
+        if principal:
+            protected = _run_icacls(temporary, principal, "(R,W)")
+            if strict_acl and not protected:
+                temporary.unlink(missing_ok=True)
+                raise RuntimeError(
+                    "Strict ACL mode: Windows could not protect the temporary state file."
+                )
+        elif strict_acl:
+            temporary.unlink(missing_ok=True)
+            raise RuntimeError(
+                "Strict ACL mode: could not determine a Windows SID for the temporary state file."
+            )
     temporary.replace(path)
     if os.name != "nt":
         path.chmod(0o600)
     else:
         principal = _windows_current_principal()
         if principal:
-            _run_icacls(path, principal, "(R,W)")
+            protected = _run_icacls(path, principal, "(R,W)")
+            if strict_acl and not protected:
+                raise RuntimeError(
+                    "Strict ACL mode: Windows could not protect the state file."
+                )
         else:
             logger.warning("Could not determine a Windows SID for ACL protection of %s", path)
     return state
 
 
-def load_state(name: str = "default") -> dict:
-    path = state_path(name)
+def load_state(
+    name: str = "default",
+    *,
+    verify_identity: bool = True,
+    strict_acl: bool = False,
+) -> dict:
+    path = state_path(name, strict_acl=strict_acl)
     if not path.exists():
         raise FileNotFoundError(
             f"No saved state named {name!r}. Run 'cpu-tools game --name {name}' before restore."
         )
-    return json.loads(path.read_text(encoding="utf-8"))
+    state = json.loads(path.read_text(encoding="utf-8"))
+    if verify_identity:
+        pid = int(state.get("pid", 0))
+        identity = state.get("process_identity")
+        if identity is not None and not verify_process_identity(pid, identity):
+            raise RuntimeError(
+                f"Saved process identity does not match PID {pid}; refuse restore to avoid PID reuse."
+            )
+    return state
 
 
 def clear_state(name: str = "default") -> None:

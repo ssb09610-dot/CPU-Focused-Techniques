@@ -8,6 +8,9 @@ import errno
 from ctypes import wintypes
 from typing import Iterable
 
+REALTIME_CONFIRMATION = "I_UNDERSTAND_THE_RISK"
+PROCESS_CONFIRMATION = "I_UNDERSTAND_THE_RISK"
+
 
 class ToolkitError(RuntimeError):
     """Base exception for CPU toolkit failures."""
@@ -143,10 +146,32 @@ def open_windows_process(access: int, pid: int):
     return kernel32, process
 
 
-def set_priority(priority: str, pid: int | None = None) -> str:
+def set_priority(
+    priority: str,
+    pid: int | None = None,
+    *,
+    allow_realtime: bool = False,
+    confirmation: str | None = None,
+    confirm_other_process: bool = False,
+) -> str:
     """Set process priority. Windows and POSIX both supported."""
     name = priority.lower()
     target = pid or os.getpid()
+    if name == "realtime":
+        if not allow_realtime or confirmation != REALTIME_CONFIRMATION:
+            raise PermissionDeniedError(
+                "Realtime priority is blocked. Pass allow_realtime=True and "
+                "confirmation='I_UNDERSTAND_THE_RISK'. It can make Windows "
+                "unresponsive and may require a forced reboot."
+            )
+        if is_system_critical_pid(target):
+            raise PermissionDeniedError(
+                "Realtime priority is prohibited for protected system PIDs."
+            )
+    if target != os.getpid() and not confirm_other_process:
+        raise PermissionDeniedError(
+            "Cross-process priority changes require confirm_other_process=True."
+        )
     if sys.platform == "win32":
         import ctypes
 
@@ -230,19 +255,40 @@ def get_priority(pid: int | None = None) -> str:
         return "unknown"
 
 
-def set_affinity(cpus: Iterable[int], pid: int | None = None) -> list[int]:
+def set_affinity(
+    cpus: Iterable[int],
+    pid: int | None = None,
+    *,
+    confirm_other_process: bool = False,
+) -> list[int]:
     """Set process affinity and return the selected CPU list."""
     selected = validate_affinity(cpus, pid)
     target = pid or os.getpid()
+    if target != os.getpid() and not confirm_other_process:
+        raise PermissionDeniedError(
+            "Cross-process affinity changes require confirm_other_process=True."
+        )
 
     if sys.platform == "win32":
         import ctypes
 
         if max(selected) >= 64:
             raise NotImplementedError(
-                "Windows systems with processor groups require processor-group-aware affinity APIs"
+                "Windows processor groups 64+ are not supported by SetProcessAffinityMask. "
+                "Use a system with fewer than 64 logical CPUs or the processor-group-aware APIs "
+                "GetActiveProcessorGroupCount/GetActiveProcessorCount."
             )
         kernel32, process = open_windows_process(0x0200, target)
+        if hasattr(kernel32, "GetActiveProcessorGroupCount"):
+            kernel32.GetActiveProcessorGroupCount.restype = wintypes.WORD
+            group_count = kernel32.GetActiveProcessorGroupCount()
+            if group_count > 1:
+                kernel32.CloseHandle(process)
+                raise NotImplementedError(
+                    "This system has multiple active processor groups. "
+                    "SetProcessAffinityMask is not processor-group aware; use a "
+                    "processor-group-aware API or reduce the target to one group."
+                )
         mask = sum(1 << cpu for cpu in selected)
         try:
             if not kernel32.SetProcessAffinityMask(process, mask):
@@ -293,6 +339,66 @@ def get_affinity(pid: int | None = None) -> list[int]:
     if not hasattr(os, "sched_getaffinity"):
         return []
     return sorted(os.sched_getaffinity(target))
+
+
+def get_process_identity(pid: int) -> str | None:
+    """Return a stable-enough process identity for restoration checks."""
+    if sys.platform == "win32":
+        import ctypes
+
+        class FileTime(ctypes.Structure):
+            _fields_ = [("dwLowDateTime", wintypes.DWORD),
+                        ("dwHighDateTime", wintypes.DWORD)]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessTimes.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(FileTime),
+            ctypes.POINTER(FileTime),
+            ctypes.POINTER(FileTime),
+            ctypes.POINTER(FileTime),
+        ]
+        kernel32.GetProcessTimes.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        process = kernel32.OpenProcess(0x1000, False, pid)
+        if not process:
+            return None
+        try:
+            creation = FileTime()
+            exit_time = FileTime()
+            kernel_time = FileTime()
+            user_time = FileTime()
+            if not kernel32.GetProcessTimes(
+                process,
+                ctypes.byref(creation),
+                ctypes.byref(exit_time),
+                ctypes.byref(kernel_time),
+                ctypes.byref(user_time),
+            ):
+                return None
+            creation_value = (
+                (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+            )
+            return f"win32-create:{creation_value}"
+        finally:
+            kernel32.CloseHandle(process)
+
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii") as stat_file:
+            stat = stat_file.read().split()
+        return f"linux-start:{stat[21]}"
+    except (FileNotFoundError, PermissionError, IndexError, ValueError):
+        return None
+
+
+def verify_process_identity(pid: int, identity: str | None) -> bool:
+    """Verify that the saved identity still matches the target PID."""
+    if identity is None:
+        return True
+    return get_process_identity(pid) == identity
 
 
 def is_system_critical_pid(pid: int) -> bool:
@@ -362,13 +468,26 @@ def memory_usage(pid: int | None = None) -> dict[str, int]:
     return fields
 
 
-def trim_memory(pid: int | None = None) -> bool:
+def trim_memory(
+    pid: int | None = None,
+    *,
+    allow_trim_other: bool = False,
+    allow_critical: bool = False,
+) -> bool:
     """Request memory trimming for the selected process.
 
     Windows calls SetProcessWorkingSetSize(-1, -1).
     Linux may call libc.malloc_trim(0) only when the target is the current process.
     """
     target = pid or os.getpid()
+    if is_system_critical_pid(target) and not allow_critical:
+        raise PermissionDeniedError(
+            "Protected system PIDs cannot be trimmed without allow_critical=True."
+        )
+    if target != os.getpid() and not allow_trim_other:
+        raise PermissionDeniedError(
+            "Trimming another process requires allow_trim_other=True."
+        )
     if sys.platform == "win32":
         import ctypes
 

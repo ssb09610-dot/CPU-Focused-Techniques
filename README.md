@@ -68,12 +68,15 @@ cpu-tools profile --memory
 
 ## 安全與還原
 
-```bash
-# realtime 不預設允許；需明確確認風險
-cpu-tools priority realtime --allow-realtime
+> 危險操作預設封鎖：Realtime、其他 PID、電源計畫、工作集修剪與 strict ACL 都需要明確旗標。
 
-# 儲存目前優先權、親和性與 Windows 電源計畫，套用遊戲預設
-cpu-tools game --pid <PID>
+```bash
+# realtime 不預設允許；兩個確認都必須提供
+cpu-tools priority realtime --allow-realtime --confirm-realtime I_UNDERSTAND_THE_RISK
+
+# 儲存目前設定並套用預設；若要改系統電源計畫則需明確確認
+cpu-tools game --pid <PID> --no-power
+cpu-tools game --pid <PID> --allow-power-change --confirm-power-change I_UNDERSTAND_THE_RISK
 
 # 還原 game 命令前的設定
 cpu-tools restore
@@ -82,11 +85,12 @@ cpu-tools restore
 cpu-tools game --pid <PID> --name lol --priority above_normal --affinity 2-7 --dry-run
 cpu-tools restore --name lol --dry-run
 
-# 不切換 Windows 電源計畫
-cpu-tools game --pid <PID> --no-power
+# 跨 PID 操作與工作集修剪需要獨立確認
+cpu-tools game --pid <PID> --no-power --confirm-other-process
+cpu-tools trim --pid <PID> --apply --allow-trim-other
 
-# 修剪時預設會保護 PID 0、1 或 4 等核心系統程序
-cpu-tools trim --pid <PID> --apply
+# 修剪 PID 4 等核心系統程序時額外需要 allow-critical
+cpu-tools trim --pid 4 --apply --allow-critical
 
 # Windows 可用中文或英文計畫名稱
 cpu-tools power 高效能
@@ -94,6 +98,15 @@ cpu-tools power "Balanced"
 ```
 
 Windows 程序控制可能需要以系統管理員身分執行。對其他 PID 使用親和性或優先權控制時，程序必須擁有足夠權限。
+
+### Windows 安全限制
+
+- Realtime 優先權需要 `--allow-realtime` 與 `--confirm-realtime I_UNDERSTAND_THE_RISK`；PID 4 等受保護程序一律禁止。
+- 跨 PID priority/affinity/game/restore 操作需要 `--confirm-other-process`。
+- 工作集修剪預設只允許目前程序；其他 PID 需要 `--allow-trim-other`，系統關鍵 PID 另需 `--allow-critical`。
+- 電源計畫預設不變更；`power` 與 `game` 的系統範圍變更需要 `--allow-power-change` 與 `--confirm-power-change I_UNDERSTAND_THE_RISK`。
+- Windows 目前僅支援低於 64 logical CPU 且不跨 processor group 的 affinity。超過此限制會明確拒絕。
+- `--strict-acl` 要求 state 目錄與檔案的 Windows ACL 保護成功；失敗會中止寫入或載入。
 
 ## 獨立範例
 

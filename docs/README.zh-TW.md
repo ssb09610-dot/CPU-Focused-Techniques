@@ -48,7 +48,18 @@ Python 的執行緒適合等待型工作，CPU 密集工作可受 GIL 限制。�
 
 微基準測試會受 CPU 選速、頻率、溫度與背景負載影響。大量重複與中位數可減少雜訊，但不會取代實際工作負載量測。
 
-## 6. 常見命令與範例輸出
+## 6. 安全操作與風險控制
+
+- Realtime 優先權需要 `--allow-realtime` 與精確確認字串 `I_UNDERSTAND_THE_RISK`；受保護系統 PID 一律拒絕。
+- 優先權、親和性、遊戲模式與還原若指定其他 PID，需要 `--confirm-other-process`。
+- 工作集修剪預設只允許目前程序。修剪其他 PID 需要 `--allow-trim-other`；系統關鍵 PID 另需 `--allow-critical`。
+- 電源計畫預設不變更。切換或還原電源計畫需要 `--allow-power-change` 與 `--confirm-power-change I_UNDERSTAND_THE_RISK`。
+- Windows 只支援低於 64 logical CPU 且不跨 processor group 的親和性設定；超過此限制會明確拒絕。
+- `--strict-acl` 要求狀態目錄、暫存檔與最終檔案都成功套用目前使用者 ACL，失敗時停止寫入或載入。
+- restore 現在會驗證保存的 PID identity，若 PID 已由另一個程序重新使用，會拒絕修改。
+- 所有 dry-run 不執行 mutation，僅顯示預計變更。
+
+## 7. 常見命令與範例輸出
 
 查看目前狀態：
 
@@ -66,7 +77,7 @@ $ cpu-tools status
 }
 ```
 
-## 7. 完整遊戲前後流程
+## 8. 完整遊戲前後流程
 
 ```text
 $ cpu-tools game --pid 1234 --name lol --priority high --affinity 2-7 --dry-run
