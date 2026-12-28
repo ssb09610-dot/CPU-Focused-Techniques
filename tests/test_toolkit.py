@@ -1,4 +1,5 @@
 import os
+import errno
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,6 +42,30 @@ class AffinityTests(unittest.TestCase):
         logical_count = os.cpu_count() or 1
         with self.assertRaises(ValueError):
             validate_affinity([logical_count], os.getpid())
+
+    def test_linux_affinity_validation_allows_widening_from_narrow_mask(self):
+        from cpu_toolkit import system
+
+        logical_count = os.cpu_count() or 16
+        available_cpu = 0
+        wider_cpu = 1 if logical_count > 1 else 0
+        with patch.object(system.sys, "platform", "linux"), \
+             patch.object(system.os, "sched_getaffinity", return_value={available_cpu}), \
+             patch.object(system.os, "cpu_count", return_value=logical_count):
+            self.assertEqual(
+                system.validate_affinity([available_cpu, wider_cpu], os.getpid()),
+                [available_cpu, wider_cpu],
+            )
+
+    def test_linux_priority_permission_error_is_specific(self):
+        from cpu_toolkit import system
+
+        with patch.object(system.sys, "platform", "linux"), \
+             patch.object(system.os, "getpid", return_value=123), \
+             patch.object(system.os, "nice", side_effect=PermissionError(errno.EPERM, "Operation not permitted")):
+            with self.assertRaises(system.PermissionDeniedError) as raised:
+                system.set_priority("above_normal", 123)
+        self.assertIn("CAP_SYS_NICE", str(raised.exception))
 
     def test_windows_validation_uses_system_affinity_mask(self):
         from cpu_toolkit import system

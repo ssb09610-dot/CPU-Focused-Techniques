@@ -237,6 +237,9 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 cpus = None
             if args.dry_run:
+                priority_status = None
+                if sys.platform != "win32" and args.pid != os.getpid():
+                    priority_status = "skipped: cross-process priority changes are unsupported on Linux"
                 print(json.dumps({
                     "dry_run": True,
                     "pid": args.pid,
@@ -246,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
                         "affinity": cpus,
                         "power": None if args.no_power else HIGH_PERFORMANCE_GUID,
                     },
+                    "priority_status": priority_status,
                 }, ensure_ascii=False, indent=2))
                 return 0
 
@@ -253,11 +257,14 @@ def main(argv: list[str] | None = None) -> int:
             changed = []
             power_result = None
             affinity_result = None
+            priority_status = None
             try:
                 priority_result = None
                 if sys.platform == "win32" or args.pid == os.getpid():
                     priority_result = set_priority(args.priority, args.pid)
                     changed.append(("priority", state["priority"]))
+                else:
+                    priority_status = "skipped: cross-process priority changes are unsupported on Linux"
                 if cpus is not None:
                     affinity_result = set_affinity(cpus, args.pid)
                     changed.append(("affinity", state["affinity"]))
@@ -284,6 +291,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({
                 "saved_state": state,
                 "applied_priority": priority_result,
+                "priority_status": priority_status,
                 "applied_affinity": affinity_result,
                 "applied_power_plan": power_result,
             }, ensure_ascii=False, indent=2))

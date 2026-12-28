@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import errno
 from ctypes import wintypes
 from typing import Iterable
 
@@ -105,12 +106,6 @@ def validate_affinity(cpus: Iterable[int], pid: int | None = None) -> list[int]:
                 f"CPU {max(selected)} is outside the logical CPU range "
                 f"0-{logical_count - 1}"
             )
-        available = os.sched_getaffinity(target)
-        unavailable = sorted(set(selected) - available)
-        if unavailable:
-            raise ValueError(
-                f"CPU(s) {', '.join(map(str, unavailable))} are not available to PID {target}"
-            )
     return selected
 
 
@@ -184,7 +179,22 @@ def set_priority(priority: str, pid: int | None = None) -> str:
         raise PermissionError(
             "Cross-process priority changes are not portable; use a platform-specific supervisor command"
         )
-    os.nice(nice_delta[name])
+    try:
+        os.nice(nice_delta[name])
+    except PermissionError as error:
+        raise PermissionDeniedError(
+            "Cannot increase process priority on this Linux system. "
+            "This requires sufficient privileges such as CAP_SYS_NICE or an allowed "
+            "RLIMIT_NICE setting; lowering priority (a less negative nice value) "
+            "usually does not require elevation."
+        ) from error
+    except OSError as error:
+        if error.errno in (errno.EPERM, errno.EACCES):
+            raise PermissionDeniedError(
+                "Cannot increase process priority on this Linux system. "
+                "This requires CAP_SYS_NICE or an allowed RLIMIT_NICE setting."
+            ) from error
+        raise
     return name
 
 
